@@ -35,6 +35,7 @@ class FileFamily(str, enum.Enum):
     PDF = "pdf"
     TEXT = "text"
     CSV = "csv"
+    HTML = "html"
     IMAGE = "image"
     AUDIO = "audio"
     VIDEO = "video"
@@ -107,13 +108,43 @@ SUPPORTED_TYPES: tuple[FileTypeSpec, ...] = (
     ),
 )
 
+#: Types accepted **only** on the administrator import route, never on the
+#: ordinary upload endpoint.
+#:
+#: HTML is here rather than in `SUPPORTED_TYPES` because of where its bytes
+#: come from. Crawled HTML has cleared the approved-source allowlist before it
+#: reaches the extractor; supplied HTML has cleared an administrator and an
+#: approved source. An arbitrary page uploaded by any authenticated user has
+#: cleared nothing, and widening the general upload surface to accept one was
+#: never the intent of supporting supplied HTML exports.
+#:
+#: Keeping the two lists separate is what stops that widening from happening by
+#: accident: adding a format for the import workflow cannot silently grant it
+#: to every user.
+IMPORT_ONLY_TYPES: tuple[FileTypeSpec, ...] = (
+    FileTypeSpec(
+        FileFamily.HTML,
+        frozenset({".html", ".htm"}),
+        frozenset({"text/html", "application/xhtml+xml"}),
+    ),
+)
+
 MEDIA_FAMILIES = frozenset({FileFamily.AUDIO, FileFamily.VIDEO})
 
 _EXTENSION_INDEX: dict[str, FileTypeSpec] = {
     ext: spec for spec in SUPPORTED_TYPES for ext in spec.extensions
 }
 
+_IMPORT_EXTENSION_INDEX: dict[str, FileTypeSpec] = {
+    **_EXTENSION_INDEX,
+    **{ext: spec for spec in IMPORT_ONLY_TYPES for ext in spec.extensions},
+}
+
 SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(_EXTENSION_INDEX)
+
+#: Everything the import route accepts: the ordinary set plus the import-only
+#: additions.
+IMPORT_EXTENSIONS: frozenset[str] = frozenset(_IMPORT_EXTENSION_INDEX)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,8 +187,15 @@ def validate_upload_metadata(
     *,
     max_document_bytes: int,
     max_media_bytes: int,
+    allow_import_only: bool = False,
 ) -> ValidatedUpload:
-    """Validate name and declared type. Runs before any byte is written."""
+    """Validate name and declared type. Runs before any byte is written.
+
+    `allow_import_only` additionally accepts `IMPORT_ONLY_TYPES`. It defaults
+    to False so the ordinary upload surface cannot widen by omission: a caller
+    has to ask for the larger set, and the only caller that does is the
+    administrator import route.
+    """
     safe_name = _safe_display_filename(filename)
     extension = Path(safe_name).suffix.lower()
 
@@ -166,11 +204,13 @@ def validate_upload_metadata(
             "The file has no extension, so its type cannot be determined."
         )
 
-    spec = _EXTENSION_INDEX.get(extension)
+    index = _IMPORT_EXTENSION_INDEX if allow_import_only else _EXTENSION_INDEX
+    allowed = IMPORT_EXTENSIONS if allow_import_only else SUPPORTED_EXTENSIONS
+
+    spec = index.get(extension)
     if spec is None:
         raise UnsupportedMediaTypeError(
-            "Unsupported file type. Supported extensions: "
-            + ", ".join(sorted(SUPPORTED_EXTENSIONS))
+            "Unsupported file type. Supported extensions: " + ", ".join(sorted(allowed))
         )
 
     declared = (declared_mime or "").split(";")[0].strip().lower()
@@ -227,8 +267,12 @@ _SIGNATURES: dict[FileFamily, tuple[tuple[int, bytes], ...]] = {
     ),
 }
 
-# TEXT and CSV have no signature — any byte sequence is legal. They are checked
-# for decodability instead, in `validate_file_content`.
+# TEXT, CSV and HTML have no signature — any byte sequence is legal. They are
+# checked for decodability instead, in `validate_file_content`. HTML gets no
+# `<` check: a legitimate export may open with a BOM, a doctype, whitespace or
+# a comment, so the only honest test is "this is text, not a binary".
+_TEXT_LIKE_FAMILIES = frozenset({FileFamily.TEXT, FileFamily.CSV, FileFamily.HTML})
+
 _HEADER_BYTES = 16
 
 
@@ -255,7 +299,7 @@ def validate_file_content(path: Path, family: FileFamily) -> None:
     if not header:
         raise ValidationError("The uploaded file is empty.")
 
-    if family in (FileFamily.TEXT, FileFamily.CSV):
+    if family in _TEXT_LIKE_FAMILIES:
         # No magic number exists. Reject binary content instead: a NUL byte in
         # the first block means this is not text.
         if b"\x00" in header:

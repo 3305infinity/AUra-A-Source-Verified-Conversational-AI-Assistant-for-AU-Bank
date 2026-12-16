@@ -51,9 +51,7 @@ async def _documents_for_owner(session, owner_id: uuid.UUID) -> list[uuid.UUID]:
     return [row[0] for row in rows.all()]
 
 
-async def reprocess(
-    document_ids: list[uuid.UUID], owner_id: uuid.UUID, *, dry_run: bool
-) -> int:
+async def reprocess(document_ids: list[uuid.UUID], owner_id: uuid.UUID, *, dry_run: bool) -> int:
     settings = Settings()
     print(f"embedding provider : {settings.embedding_provider}")
     print(f"embedding model    : {settings.embedding_model_name}")

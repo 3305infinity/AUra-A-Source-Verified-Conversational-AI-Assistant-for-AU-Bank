@@ -34,6 +34,7 @@ executed, and every resulting chunk carries `untrusted: True`.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -60,6 +61,10 @@ from app.services.ingestion.web.fetcher import (
 from app.services.storage.local import LocalStorage
 
 logger = get_logger(__name__)
+
+#: Content types parsed as HTML. Mirrors `FetchResult.is_html`, and is the
+#: switch that selects normalised-text hashing over raw-byte hashing.
+_HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 
 #: Extension by content type, so the registry resolves the right extractor.
 _EXTENSION_BY_TYPE = {
@@ -90,6 +95,97 @@ _REFUSAL_STATUS = {
 
 class CrawlError(RuntimeError):
     """A crawl could not be carried out at all."""
+
+
+@dataclass(frozen=True, slots=True)
+class ContentFingerprint:
+    """What a payload hashes to, plus what could be read off it."""
+
+    content_hash: str
+    title: str | None
+    effective_date: date | None
+    metadata: dict[str, Any]
+
+
+def precheck_source(source: Source) -> str | None:
+    """Reasons not to ingest a source that are knowable without any IO.
+
+    Shared by crawling and by the supplied-document import, so an operator
+    cannot route content around the approval gate by handing over a file
+    instead of letting AUra fetch it. `crawl_enabled` is deliberately *not*
+    checked here: it pauses the scheduler, not an explicit, authorised act.
+    """
+    if not source.canonical_url:
+        return "Source has no canonical URL to fetch."
+    if not source.is_active:
+        return "Source is not active."
+    if source.approval_status is not ApprovalStatus.APPROVED:
+        return (
+            f"Source approval status is '{source.approval_status.value}'. "
+            "Only approved sources are crawled."
+        )
+    return None
+
+
+def fingerprint_content(
+    content: bytes,
+    *,
+    content_type: str,
+    source_url: str,
+    retrieved_at: datetime,
+) -> ContentFingerprint | None:
+    """Compute the comparison hash for a payload, however it arrived.
+
+    Returns None when the content yielded nothing usable.
+
+    The hash basis differs by type, and the difference is the point:
+
+    * **HTML** is parsed first, and the hash is of the extracted, normalised
+      *text*. A page is a rendered template — reflowed markup, a rotated
+      banner or a CSRF token must not read as a content change, or every
+      crawl would re-embed the whole corpus.
+    * **PDF and other binaries** are hashed as raw bytes. These are published
+      artefacts, not templates: if the bytes changed, the file was
+      republished, and there is no boilerplate to normalise away. Parsing
+      them here just to hash would also mean extracting twice, since the
+      pipeline extracts again downstream.
+
+    The same function serves crawled and supplied content on purpose: a PDF
+    handed over by the bank must produce the same hash as the identical PDF
+    fetched from the site, or the two delivery routes would each build their
+    own version history for one document.
+    """
+    if content_type in _HTML_CONTENT_TYPES:
+        from app.services.ingestion.extractors.text import decode_bytes
+        from app.services.ingestion.web.html import extract_html
+
+        html, _encoding, _lossy = decode_bytes(content)
+        extraction = extract_html(
+            html,
+            source_url=source_url,
+            crawled_at=retrieved_at.isoformat(),
+        )
+        if not extraction.text.strip():
+            return None
+        return ContentFingerprint(
+            content_hash=content_fingerprint(extraction.text),
+            title=extraction.title,
+            effective_date=extraction.effective_date,
+            metadata={
+                "hash_basis": "normalised_text",
+                "section_count": extraction.metadata.get("section_count"),
+                "table_count": extraction.metadata.get("table_count"),
+            },
+        )
+
+    if not content:
+        return None
+    return ContentFingerprint(
+        content_hash=hashlib.sha256(content).hexdigest(),
+        title=None,
+        effective_date=None,
+        metadata={"hash_basis": "raw_bytes"},
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +264,7 @@ class CrawlService:
 
         run = await self._runs.start(source_id=source_id, owner_id=owner_id, job_id=job_id)
 
-        refusal = self._precheck(source)
+        refusal = precheck_source(source)
         if refusal is not None:
             await self._runs.finish(
                 run, status=CrawlStatus.SKIPPED_NOT_APPROVED, error_message=refusal
@@ -180,7 +276,7 @@ class CrawlService:
                 message=refusal,
             )
 
-        assert source.canonical_url is not None  # guaranteed by _precheck
+        assert source.canonical_url is not None  # guaranteed by precheck_source
 
         # -- fetch -------------------------------------------------------
         try:
@@ -205,6 +301,18 @@ class CrawlService:
                 error_message=exc.reason,
             )
             await self._sources.mark_crawl_attempted(source, succeeded=False)
+            # Commit before re-raising. `JobRunner._run_handler` wraps the
+            # handler in a transaction and rolls it back on any exception, so
+            # without this the run row we just wrote is discarded along with
+            # the failure — and `crawl_runs` ends up empty precisely when an
+            # operator most needs it. This table exists to answer "why has
+            # this source not updated?", which is unanswerable if the only
+            # rows that survive are the successes.
+            #
+            # Found the hard way: 92 real crawl attempts against AU Bank all
+            # returned HTTP 403 and left zero rows here. The status codes had
+            # to be recovered from `processing_errors` instead.
+            await self._session.commit()
             raise
 
         # -- extract and hash --------------------------------------------
@@ -227,7 +335,8 @@ class CrawlService:
                 message=message,
             )
 
-        content_hash, title, effective_date, extra = extraction
+        content_hash = extraction.content_hash
+        title = extraction.title
 
         # -- change detection --------------------------------------------
         change = await self._versioning.detect_change(source, content_hash)
@@ -261,12 +370,13 @@ class CrawlService:
             http_status=fetched.status_code,
             content_type=fetched.content_type,
             byte_size=fetched.byte_size,
-            effective_date=effective_date,
+            effective_date=extraction.effective_date,
             metadata={
                 "etag": fetched.headers.get("etag"),
                 "last-modified": fetched.headers.get("last-modified"),
                 "redirects": list(fetched.redirects),
-                **extra,
+                "delivery": "crawl",
+                **extraction.metadata,
             },
         )
 
@@ -364,66 +474,14 @@ class CrawlService:
     # Helpers
     # ------------------------------------------------------------------ #
 
-    @staticmethod
-    def _precheck(source: Source) -> str | None:
-        """Reasons not to crawl that are knowable without any network call."""
-        if not source.canonical_url:
-            return "Source has no canonical URL to fetch."
-        if not source.is_active:
-            return "Source is not active."
-        if source.approval_status is not ApprovalStatus.APPROVED:
-            return (
-                f"Source approval status is '{source.approval_status.value}'. "
-                "Only approved sources are crawled."
-            )
-        return None
-
-    def _extract(
-        self, fetched: FetchResult
-    ) -> tuple[str, str | None, date | None, dict[str, Any]] | None:
-        """Compute the comparison hash for fetched content.
-
-        Returns `(content_hash, title, effective_date, metadata)`, or None when
-        the response yielded nothing usable.
-
-        The hash basis differs by type, and the difference is the point:
-
-        * **HTML** is parsed first, and the hash is of the extracted, normalised
-          *text*. A page is a rendered template — reflowed markup, a rotated
-          banner or a CSRF token must not read as a content change, or every
-          crawl would re-embed the whole corpus.
-        * **PDF and other binaries** are hashed as raw bytes. These are
-          published artefacts, not templates: if the bytes changed, the file
-          was republished, and there is no boilerplate to normalise away.
-          Parsing them here just to hash would also mean extracting twice,
-          since the pipeline extracts again downstream.
-        """
-        if fetched.is_html:
-            from app.services.ingestion.extractors.text import decode_bytes
-            from app.services.ingestion.web.html import extract_html
-
-            html, _encoding, _lossy = decode_bytes(fetched.content)
-            extraction = extract_html(
-                html,
-                source_url=fetched.final_url,
-                crawled_at=fetched.fetched_at.isoformat(),
-            )
-            if not extraction.text.strip():
-                return None
-            return (
-                content_fingerprint(extraction.text),
-                extraction.title,
-                extraction.effective_date,
-                {
-                    "hash_basis": "normalised_text",
-                    "section_count": extraction.metadata.get("section_count"),
-                    "table_count": extraction.metadata.get("table_count"),
-                },
-            )
-
-        if not fetched.content:
-            return None
-        return (fetched.raw_sha256, None, None, {"hash_basis": "raw_bytes"})
+    def _extract(self, fetched: FetchResult) -> ContentFingerprint | None:
+        """Fingerprint fetched bytes. Shared with the supplied-file import."""
+        return fingerprint_content(
+            fetched.content,
+            content_type=fetched.content_type,
+            source_url=fetched.final_url,
+            retrieved_at=fetched.fetched_at,
+        )
 
     async def _store_document(
         self,

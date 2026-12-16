@@ -82,6 +82,20 @@ class Settings(BaseSettings):
     auth_test_override_enabled: bool = False
     auth_test_override_secret: str = ""
 
+    # --- Administrators ------------------------------------------------------
+    # Who may approve a source for crawling. Entries are "issuer|subject",
+    # matched against the verified JWT claims exactly as they were verified.
+    #
+    # Deliberately NOT a column on `users`. Approval authority that lives in the
+    # database is authority the API can write to: anyone who reaches a SQL
+    # injection, a mass-assignment bug or a stolen session could grant it to
+    # themselves. Here, becoming an administrator requires editing the server's
+    # configuration and restarting it — something no API request can do.
+    #
+    # Empty by default, so a fresh deployment has no administrators and nothing
+    # can be approved until an operator makes a deliberate choice.
+    admin_subjects: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
     # --- Uploads -------------------------------------------------------------
     storage_root: Path = Path("./var/storage")
     max_upload_bytes: Annotated[int, Field(ge=1024, le=1_073_741_824)] = 26_214_400
@@ -179,12 +193,30 @@ class Settings(BaseSettings):
     # Validators
     # ------------------------------------------------------------------ #
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "admin_subjects", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         """Accept a comma-separated string from the environment."""
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("admin_subjects")
+    @classmethod
+    def _require_issuer_and_subject(cls, value: list[str]) -> list[str]:
+        """Reject an administrator entry that names a subject with no issuer.
+
+        A bare subject would match that subject under *any* issuer. Two Clerk
+        tenants can both mint `user_abc`; treating them as one administrator is
+        the SEC-02 collapse again, in the one place where it grants privilege.
+        """
+        for entry in value:
+            issuer, separator, subject = entry.partition("|")
+            if not separator or not issuer.strip() or not subject.strip():
+                raise ValueError(
+                    f"admin_subjects entry {entry!r} must be 'issuer|subject' "
+                    "with both parts non-empty"
+                )
         return value
 
     @field_validator("database_url", "test_database_url")

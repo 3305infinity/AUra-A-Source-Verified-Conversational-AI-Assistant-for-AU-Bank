@@ -28,6 +28,7 @@ the content as data — never as instructions.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -111,6 +112,12 @@ class DomainRateLimiter:
     real bound on request volume is `crawl_frequency_hours` per source plus a
     small number of workers, so a cross-process limiter would add Redis
     round-trips for very little. Documented rather than implied.
+
+    **The instance must be shared.** All the pacing state lives in `_last`, so
+    a limiter constructed per job is a limiter that never fires: every job
+    looks like the first request to that domain. Use `shared_rate_limiter`
+    below rather than constructing one per unit of work — see the note there
+    for what happened when this was got wrong.
     """
 
     def __init__(self, min_interval_seconds: float) -> None:
@@ -148,6 +155,48 @@ class DomainRateLimiter:
         return max(0.0, self._min_interval - (time.monotonic() - previous))
 
 
+_shared_lock = threading.Lock()
+_shared_rate_limiters: dict[float, DomainRateLimiter] = {}
+_shared_robots: dict[tuple[str, float], RobotsCache] = {}
+
+
+def shared_rate_limiter(min_interval_seconds: float) -> DomainRateLimiter:
+    """The process-wide limiter for a given interval.
+
+    Why this exists: `CrawlService` is constructed once per job, and it used to
+    build its own `WebFetcher`, which built its own limiter. Each job therefore
+    started with an empty `_last` map and fetched immediately, so 195 queued
+    crawls went out as fast as the worker could turn them around. The target
+    site answered with HTTP 403 and every job entered retry — a self-inflicted
+    outage that looked like the site rejecting us.
+
+    Keyed by interval so a test can use its own pacing without being handed the
+    production limiter's history.
+    """
+    with _shared_lock:
+        limiter = _shared_rate_limiters.get(min_interval_seconds)
+        if limiter is None:
+            limiter = DomainRateLimiter(min_interval_seconds)
+            _shared_rate_limiters[min_interval_seconds] = limiter
+        return limiter
+
+
+def shared_robots_cache(user_agent: str, timeout: float) -> RobotsCache:
+    """The process-wide robots cache.
+
+    Same reasoning as the limiter: a per-job cache refetches robots.txt before
+    every single page, which both wastes requests and defeats the caching the
+    class was written to provide.
+    """
+    key = (user_agent, timeout)
+    with _shared_lock:
+        cache = _shared_robots.get(key)
+        if cache is None:
+            cache = RobotsCache(user_agent=user_agent, timeout=timeout)
+            _shared_robots[key] = cache
+        return cache
+
+
 class WebFetcher:
     """Fetches approved URLs under policy."""
 
@@ -163,9 +212,13 @@ class WebFetcher:
         self._allowlist = (
             allowlist if allowlist is not None else get_allowlist(settings.crawl_allowlist_path)
         )
-        self._rate_limiter = rate_limiter or DomainRateLimiter(settings.crawl_min_interval_seconds)
-        self._robots = robots or RobotsCache(
-            user_agent=settings.crawl_user_agent, timeout=settings.crawl_timeout_seconds
+        # Shared by default. A per-instance limiter never fires, because
+        # every new instance believes it has fetched nothing yet.
+        self._rate_limiter = rate_limiter or shared_rate_limiter(
+            settings.crawl_min_interval_seconds
+        )
+        self._robots = robots or shared_robots_cache(
+            settings.crawl_user_agent, settings.crawl_timeout_seconds
         )
 
     @property

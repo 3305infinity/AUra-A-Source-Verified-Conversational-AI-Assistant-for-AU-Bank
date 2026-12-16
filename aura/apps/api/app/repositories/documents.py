@@ -274,6 +274,29 @@ class EmbeddingRepository:
         result = await self._session.execute(stmt)
         return int(result.scalar_one())
 
+    async def count_for_document(self, document_id: uuid.UUID, owner_id: uuid.UUID) -> int:
+        """How many vectors actually exist for a document.
+
+        Embeddings hang off chunks, not documents, so this joins rather than
+        filtering on a `document_id` column — there isn't one. The owner
+        predicate is applied to the embedding rows as well as the chunks, so a
+        mismatched pair cannot be counted into another tenant's total.
+
+        This is what lets the status endpoint distinguish "chunked" from
+        "indexed". Chunks without vectors are not retrievable, and reporting
+        that state as success is the specific thing Task 3 forbids.
+        """
+        stmt = (
+            select(func.count(Embedding.id))
+            .join(Chunk, Chunk.id == Embedding.chunk_id)
+            .where(
+                Chunk.document_id == document_id,
+                Chunk.owner_id == owner_id,
+                Embedding.owner_id == owner_id,
+            )
+        )
+        return int((await self._session.execute(stmt)).scalar_one())
+
     async def find_reusable_vectors(
         self,
         *,

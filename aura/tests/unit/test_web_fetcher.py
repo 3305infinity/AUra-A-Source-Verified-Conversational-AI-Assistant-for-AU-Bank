@@ -288,3 +288,40 @@ class TestRateLimiter:
         limiter = DomainRateLimiter(5.0)
         await limiter.acquire("a.example.com")
         assert await limiter.acquire("b.example.com") == 0.0
+
+
+class TestRateLimiterIsActuallyShared:
+    """Regression: the limiter must survive across WebFetcher instances.
+
+    `CrawlService` is constructed once per job and used to build its own
+    `WebFetcher`, which built its own `DomainRateLimiter`. Each job therefore
+    started with empty pacing state and fetched immediately. 195 queued crawls
+    went out in a burst, the target site answered 403, and every job entered
+    retry — an outage we caused ourselves, which looked like the site blocking
+    us. These tests fail if the sharing is ever undone.
+    """
+
+    def test_two_fetchers_share_one_limiter(self, test_settings):
+        a = WebFetcher(test_settings)
+        b = WebFetcher(test_settings)
+        assert a._rate_limiter is b._rate_limiter
+
+    def test_two_fetchers_share_one_robots_cache(self, test_settings):
+        a = WebFetcher(test_settings)
+        b = WebFetcher(test_settings)
+        assert a._robots is b._robots
+
+    async def test_pacing_state_carries_between_fetcher_instances(self, test_settings):
+        """The property that actually matters, not just object identity."""
+        paced = test_settings.model_copy(update={"crawl_min_interval_seconds": 5.0})
+        first = WebFetcher(paced)
+        await first._rate_limiter.acquire("paced.example.com")
+
+        second = WebFetcher(paced)
+        remaining = second._rate_limiter.seconds_until_available("paced.example.com")
+        assert remaining > 0, "a fresh fetcher must inherit the domain's pacing state"
+
+    def test_an_injected_limiter_still_wins(self, test_settings):
+        """Tests must be able to opt out; sharing is the default, not a rule."""
+        own = DomainRateLimiter(0.0)
+        assert WebFetcher(test_settings, rate_limiter=own)._rate_limiter is own

@@ -42,7 +42,7 @@ from app.dependencies.config import get_app_settings
 from app.dependencies.db import get_db_session
 from app.dependencies.jobs import CurrentJobQueue
 from app.dependencies.storage import get_storage
-from app.repositories.documents import ChunkRepository, DocumentRepository
+from app.repositories.documents import ChunkRepository, DocumentRepository, EmbeddingRepository
 from app.repositories.jobs import IngestionJobRepository, ProcessingErrorRepository
 from app.repositories.sources import SourceRepository
 from app.schemas.common import Page
@@ -238,12 +238,22 @@ async def get_document_status(
         else []
     )
     chunk_count = await ChunkRepository(session).count_for_document(document_id, user.id)
+    embedding_count = await EmbeddingRepository(session).count_for_document(document_id, user.id)
 
     return DocumentStatusResponse(
         document_id=document.id,
+        document_version=document.version,
+        source_id=document.source_id,
+        source_version_id=document.source_version_id,
         processing_status=document.processing_status,
         processing_error=document.processing_error,
         chunk_count=chunk_count,
+        embedding_count=embedding_count,
+        # Both conditions, deliberately. Completion says the pipeline finished;
+        # a vector count says there is something to retrieve.
+        indexed=document.processing_status is ProcessingStatus.COMPLETED and embedding_count > 0,
+        created_at=document.created_at,
+        updated_at=document.updated_at,
         job=JobRead.model_validate(job) if job is not None else None,
         recent_errors=[ProcessingErrorRead.model_validate(e) for e in errors],
         is_terminal=document.processing_status

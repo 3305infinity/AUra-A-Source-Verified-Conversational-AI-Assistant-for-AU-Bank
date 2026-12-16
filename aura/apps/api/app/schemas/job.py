@@ -66,9 +66,30 @@ class DocumentStatusResponse(AuraModel):
     """
 
     document_id: uuid.UUID
+    #: The document's own version number, incremented when content is replaced.
+    document_version: int
+    #: Set when the document was produced by crawling a source.
+    source_id: uuid.UUID | None
+    source_version_id: uuid.UUID | None
+
     processing_status: ProcessingStatus
     processing_error: str | None
+
     chunk_count: int
+    #: Vectors that actually exist. Chunks are not retrievable without these.
+    embedding_count: int
+    #: True only when the document completed AND has at least one vector.
+    #:
+    #: `processing_status == completed` alone is not enough to answer "can this
+    #: be found?". A document whose text extracted to nothing completes with
+    #: zero chunks and zero vectors, which is a correct outcome but not an
+    #: indexed one. Reporting that as indexed is what Task 3 forbids, so the
+    #: flag is computed from the rows rather than from the status enum.
+    indexed: bool
+
+    created_at: datetime
+    updated_at: datetime
+
     job: JobRead | None
     recent_errors: list[ProcessingErrorRead] = Field(default_factory=list)
     is_terminal: bool

@@ -33,7 +33,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import AuthenticatedIdentity, ClerkTokenVerifier
 from app.core.config import Settings
-from app.core.errors import AuthenticationError, AuthNotConfiguredError, ErrorCode
+from app.core.errors import (
+    AuthenticationError,
+    AuthNotConfiguredError,
+    ErrorCode,
+    ForbiddenError,
+)
 from app.core.logging import get_logger
 from app.db.models import User
 from app.dependencies.config import get_app_settings
@@ -162,3 +167,34 @@ async def get_current_user(
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 CurrentIdentity = Annotated[AuthenticatedIdentity, Depends(get_identity)]
+
+
+async def require_admin(
+    request: Request,
+    identity: Annotated[AuthenticatedIdentity, Depends(get_identity)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    """Resolve an administrator, or refuse.
+
+    Administrator status is decided from `settings.admin_subjects`, never from
+    a column the API can write. The check is against the *verified identity*
+    (issuer and subject straight from the JWT), not against the `User` row, so
+    a tampered or duplicated user row cannot confer it either.
+
+    Both parts are compared exactly and case-sensitively, for the same reason
+    the users table is: `user_abc` and `USER_ABC` are different principals.
+    """
+    settings = get_app_settings(request)
+    entry = f"{identity.issuer}|{identity.subject}"
+
+    if entry not in settings.admin_subjects:
+        # Deliberately not "you are not an admin" — that confirms the endpoint
+        # exists and is worth attacking. Nothing about who *is* an admin leaks.
+        logger.warning("admin_access_denied", identity=identity.log_id)
+        raise ForbiddenError("Not permitted.")
+
+    logger.info("admin_access_granted", identity=identity.log_id)
+    return user
+
+
+AdminUser = Annotated[User, Depends(require_admin)]

@@ -3,9 +3,11 @@
 Backend foundation for AUra, a conversational banking-information assistant
 built for the AU Bank AI Discovery Challenge.
 
-**This is Phase 1.** It is the foundation only: authentication, tenant
-isolation, PostgreSQL + pgvector, document ingestion and embedding. There is no
-chat, no retrieval, no LangGraph and no frontend here. Those are later phases.
+**Phases 1 and 2 are complete.** That is the foundation (authentication, tenant
+isolation, PostgreSQL + pgvector) plus the knowledge ingestion and indexing
+engine (PDF, web crawling, audio/video transcription, chunking, embeddings,
+versioning, background jobs). There is no chat, no retrieval endpoint, no
+LangGraph and no frontend here. Those are Phase 3.
 
 This is a greenfield project. It does not share code, configuration,
 dependencies or credentials with the `Cook_GPT-main/` prototype; that repository
@@ -78,60 +80,144 @@ Integration tests refuse to run against a database URL that does not contain
 
 ## Optional extras
 
-None of these are installed by default, and none is exercised in Phase 1.
+Not installed by default. Without them, OCR and ASR report
+`PROVIDER_UNAVAILABLE` — a distinct, truthful status, not an empty result.
 
 ```bash
-pip install -e ".[ocr]"                # pytesseract (also needs the tesseract binary)
-pip install -e ".[embeddings-local]"   # sentence-transformers + torch (~2.2 GB model)
+pip install -e ".[embeddings-local]"   # sentence-transformers + torch (BGE-M3)
 pip install -e ".[asr-local]"          # faster-whisper
-pip install -e ".[media]"              # av, for video demux
+pip install -e ".[media]"              # av (PyAV), for audio/video demux
+pip install -e ".[ocr]"                # pytesseract (also needs the tesseract binary)
 ```
 
-With none of them installed, OCR and ASR report `PROVIDER_UNAVAILABLE` — a
-distinct, truthful status, not an empty result.
+Model weights are **never** downloaded at API startup. Fetch them explicitly:
+
+```bash
+python scripts/download_model.py                              # BGE-M3
+python scripts/download_model.py --whisper --whisper-model small
+```
 
 ---
 
-## What works
+## Endpoints
 
-Each item below is covered by a test that was executed.
+| Method | Path | Notes |
+|---|---|---|
+| `GET` | `/health/live`, `/health/ready` | Unauthenticated |
+| `POST` | `/api/v1/documents` | Upload; returns 201 and queues ingestion |
+| `GET` | `/api/v1/documents` | List, paginated |
+| `GET` | `/api/v1/documents/{id}` | Fetch one |
+| `DELETE` | `/api/v1/documents/{id}` | Exact deletion counts |
+| `GET` | `/api/v1/documents/{id}/status` | Status, counts, `indexed`, job history |
+| `POST` | `/api/v1/documents/{id}/retry` | Retryable jobs only; refuses a completed one |
+| `POST` | `/api/v1/sources` | Register a source; always PENDING |
+| `GET` | `/api/v1/sources` | List own sources |
+| `GET` | `/api/v1/sources/{id}` | Fetch one |
+| `POST` | `/api/v1/sources/{id}/crawl` | Queue a crawl; 202; approved sources only |
+| `GET` | `/api/v1/sources/{id}/versions` | Version history |
+| `GET` | `/api/v1/sources/{id}/jobs` | Crawl jobs for the source |
+| `GET` | `/api/v1/admin/sources` | **Admin.** Cross-tenant review queue |
+| `POST` | `/api/v1/admin/sources/{id}/approval` | **Admin.** Approve or reject |
+| `POST` | `/api/v1/admin/sources/{id}/import` | **Admin.** Import an officially supplied file as a source version |
 
-- Clerk JWT verification against JWKS, with caching and rotation handling
-- Fails closed: protected routes return `503` when Clerk is unconfigured
-- Identity is the verified `(iss, sub)` pair, stored **verbatim** — `user_abc`,
-  `user.abc`, `user-abc` and `USER_ABC` remain four distinct users
-- Tenant isolation at the query layer *and* enforced by composite foreign keys
-- Another tenant's resource yields `404`, never `403`
-- Uploads validated by extension, declared MIME **and** magic bytes
-- Size cap enforced during the stream, not after
-- Server-derived storage keys — a filename can never address a path
-- PDF / TXT / CSV extraction with page and section provenance
-- Deterministic, provenance-preserving chunking (Hindi included)
-- 1024-dimension vectors in `vector(1024)` with a `CHECK` constraint
+A resource belonging to another tenant returns `404`, never `403` — existence
+must not leak.
+
+### Source approval
+
+A source cannot be crawled until **four** independent conditions hold:
+
+1. Its domain is on the crawl allowlist file (`config/approved_sources.yaml`).
+2. `approval_status = approved`, set by an administrator.
+3. `crawl_enabled = true`.
+4. `is_active = true`.
+
+Administrators are listed in `AURA_ADMIN_SUBJECTS` as `issuer|subject`, in
+server configuration rather than in a database column. Approval authority the
+API can write to is authority an API bug can grant; here, becoming an
+administrator means editing config and restarting. The list is empty by
+default, so a fresh deployment can approve nothing.
+
+Approving also re-checks the allowlist, so an administrator account alone
+cannot cause a fetch of an unlisted domain.
+
+---
+
+## State of each capability
+
+Split by how strong the evidence is, because "implemented" and "verified" are
+different claims.
+
+### Verified with real models
+
+Executed against the actual model, not a stub.
+
+| Capability | Evidence |
+|---|---|
+| Local Whisper transcription | CPU, `tiny`, English, across WAV/MP3/M4A/FLAC/OGG and MP4/MOV/MKV/WebM. `tests/integration/test_whisper_real.py` |
+| BGE-M3 embeddings | Pinned revision verified on load, 1024-dim, L2 norm 1.000000, cross-lingual retrieval through pgvector. `tests/integration/test_bge_m3_real.py` |
+| Timestamps surviving chunking | `tests/integration/test_media_pipeline.py` |
+
+### Implemented and tested, with mocked providers
+
+The pipeline is real; the AI provider is substituted. These prove wiring, not
+model quality.
+
+- Upload validation (extension, declared MIME, magic bytes), streamed size cap
+- PDF / TXT / CSV / HTML extraction with page and section provenance
+- Deterministic, provenance-preserving chunking
+- Web crawling: allowlist, robots.txt, SSRF rejection, per-redirect re-checks
+- Document versioning and change detection
+- Celery background jobs; retry replaces rows rather than duplicating them
+- Source approval and the admin mechanism
+- Supplied-document import: provenance, effective dates, content-hash
+  deduplication, version promotion only after the pipeline produces chunks
+- Clerk JWT verification against JWKS, with caching and rotation
+- Tenant isolation at the query layer and via composite foreign keys
 - Structured logging with PII redaction
-- Explicit single-document deletion with exact counts; no bulk delete exists
 
-## What does not work yet
+### Implemented but unverified
 
-Stated plainly, because a provider having an implementation is not the same as
-a provider working:
+- **OCR** — implemented; the tesseract binary is absent on this machine.
+- **GPU execution** — both models accept `cuda`; neither has been run on one.
+- **Whisper models above `tiny`** — configurable, never executed here.
 
-- **Real BGE-M3 embeddings** — implemented, never loaded. The default provider
-  is `fake`: deterministic 1024-d vectors with no semantic meaning.
-- **Transcription** — `local_whisper` is implemented but never executed. The
-  default is `disabled`. No hosted ASR provider is reachable from this code.
-- **OCR** — implemented, but the tesseract binary is absent here.
-- **Video** — needs the `media` extra, not installed.
+### Not implemented
+
 - **Retrieval** — no endpoint, no ANN index, no quality measurement. Phase 3.
+- **Chat / LangGraph / frontend** — Phase 3.
+- **Hosted ASR** — deliberately absent, not merely disabled.
+- **Section-level incremental updates** — change detection is whole-document;
+  only chunk-level vector reuse exists.
+
+### Blocked
+
+- **The AU Bank corpus** — 200 sources discovered and registered, 195
+  approved, **zero fetched**. AU Bank's edge protection answers this HTTP
+  client `403` (the same request from `curl` succeeds). Crawling is paused
+  and will not resume on its own; no bypass was attempted. The system now
+  waits on an officially supplied corpus, which it is built and tested to
+  accept. See [`docs/corpus.md`](docs/corpus.md) and
+  [`docs/access-request.md`](docs/access-request.md).
+- **Hindi transcription** — no Hindi text-to-speech voice is installed on this
+  machine (only `Microsoft David` and `Microsoft Zira`, both `en-US`), so no
+  genuine Hindi audio fixture could be produced. Reported as blocked, never as
+  passing. Note that *embedding* Hindi text is verified; only Hindi **speech**
+  is untested.
 
 ## Current test state
 
 ```
-241 passed, 1 skipped
+pytest -m "not redis"          586 passed, 2 skipped, 6 deselected
+ruff check apps/api/app tests scripts    All checks passed!
+mypy apps/api/app                        Success: no issues found in 84 source files
 ```
 
-The skip is the real-BGE-M3 test, which requires the `embeddings-local` extra
-and a ~2.2 GB model download. It is reported as skipped, not as passed.
+Both skips name their own reason and are guards for the *absence* of an
+optional extra, so installing the extra makes them unreachable. Tests marked
+`real_embeddings`, `asr_local` and `ffmpeg` are deselected from a default run
+and must be asked for explicitly — a plain `pytest` never silently depends on a
+multi-gigabyte model.
 
 ---
 
@@ -143,7 +229,8 @@ and a ~2.2 GB model download. It is reported as skipped, not as passed.
 | [docs/security-model.md](docs/security-model.md) | Auth, tenancy, uploads, logging, limitations |
 | [docs/api-contract.md](docs/api-contract.md) | Endpoints, schemas, error codes |
 | [docs/ingestion-contract.md](docs/ingestion-contract.md) | Extraction, chunking, status semantics |
-| [docs/provider-decisions.md](docs/provider-decisions.md) | Why each provider was chosen, deferred or refused |
+| [docs/provider-decisions.md](docs/provider-decisions.md) | Why each provider was chosen, deferred or refused, and what has actually been run |
+| [docs/media-ingestion.md](docs/media-ingestion.md) | FFmpeg and Whisper setup, formats, limits, worker startup |
 
 ## Layout
 
@@ -155,7 +242,7 @@ aura/
 │   ├── dependencies/    auth, db, storage, config
 │   ├── repositories/    owner-scoped data access
 │   ├── schemas/         Pydantic request/response models
-│   ├── api/v1/routes/   health, sources, documents
+│   ├── api/v1/routes/   health, sources, documents, admin
 │   └── services/        storage, upload validation, ingestion, embeddings
 ├── migrations/          Alembic
 ├── tests/               unit, security, api, integration
@@ -175,3 +262,11 @@ points:
 - JWTs, API keys, PAN, Aadhaar, card and account numbers, and document content
   are redacted from logs regardless of log level.
 - `.env` is gitignored. No real secret belongs in a tracked file.
+- Administrator status lives in configuration, never in a database column, so
+  no API request can grant it. An ordinary user cannot approve their own
+  source; `tests/api/test_source_management.py` attacks that claim from five
+  directions.
+- Nothing is crawlable by default. An empty allowlist means no URL passes, and
+  there is no wildcard and no implicit allowance for the bank's own domain.
+- No document text, audio or user content is sent to any external AI service.
+  Transcription and embedding both run on-device.

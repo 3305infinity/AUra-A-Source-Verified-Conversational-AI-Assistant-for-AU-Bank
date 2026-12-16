@@ -1,0 +1,9 @@
+file,url,effective_date,supply_reference
+# Template for scripts/import_corpus.py. Delete these comment lines before use.
+# file             path relative to the --pack directory
+# url              canonical URL of an already-registered and APPROVED source
+#                  (must match data/corpus/source-inventory.csv exactly)
+# effective_date   optional ISO date the content takes effect; blank if unknown
+# supply_reference optional operator reference, e.g. a ticket or pack id
+fees-and-charges.pdf,https://www.au.bank.in/fees-and-charges,2026-04-01,PACK-01
+savings-account.html,https://www.au.bank.in/savings-account,,PACK-01

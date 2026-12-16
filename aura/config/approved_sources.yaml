@@ -1,0 +1,25 @@
+# AUra — approved source allowlist
+#
+# Operator-approved on 2026-12-16 for the AU Bank knowledge corpus.
+#
+# Only www.au.bank.in is listed. The bank's former host www.aubank.in now
+# 301-redirects every path here and serves no content of its own, so it is
+# deliberately NOT listed: none of the 200 inventory URLs point at it, and an
+# allowlist entry that is never needed is just a wider attack surface.
+#
+# If a page is ever found that still redirects via the old host, add it back
+# with a note recording which page needed it.
+approved_sources:
+  - domain: www.au.bank.in
+    include_subdomains: false
+    denied_path_prefixes:
+      # Authenticated and customer-specific areas. The crawler must never
+      # reach these even if a page links to them.
+      - /netbanking
+      - /login
+      - /apply-now
+    note: >-
+      AU Bank official website. Approved 2026-12-16 for public product,
+      rate, fee, FAQ and policy pages. Confirmed as the live host: the
+      previously configured www.aubank.in 301-redirects here and its
+      robots.txt names this host's sitemaps.

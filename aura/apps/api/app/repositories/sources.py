@@ -137,6 +137,76 @@ class SourceRepository:
         )
         return (await self._session.execute(stmt)).scalars().all()
 
+    async def get_any_owner(self, source_id: uuid.UUID) -> Source | None:
+        """Fetch a source without an owner predicate.
+
+        For administrators only. Every other read goes through
+        `get_for_owner`, which applies `owner_id` as a WHERE clause. This one
+        exists because approving a source is a cross-tenant act by definition —
+        an operator approves sources belonging to users, not to themselves.
+
+        Call sites must be behind `require_admin`. There are two: the approval
+        endpoint and its audit read.
+        """
+        return await self._session.get(Source, source_id)
+
+    async def list_pending_review(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        approval_status: ApprovalStatus = ApprovalStatus.PENDING,
+    ) -> Sequence[Source]:
+        """Sources across all tenants, for an administrator's review queue.
+
+        Cross-tenant by necessity, like `due_for_crawl`: sources are registered
+        by users and reviewed by operators, so a queue scoped to the reviewer's
+        own rows would always be empty. Oldest first, so a submission cannot be
+        starved by newer ones.
+
+        Admin-only. The only call site is behind `require_admin`.
+        """
+        stmt = (
+            select(Source)
+            .where(Source.approval_status == approval_status)
+            .order_by(Source.created_at.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return (await self._session.execute(stmt)).scalars().all()
+
+    async def count_pending_review(
+        self, *, approval_status: ApprovalStatus = ApprovalStatus.PENDING
+    ) -> int:
+        """Cross-tenant count for the admin review queue. Admin-only."""
+        stmt = select(func.count(Source.id)).where(Source.approval_status == approval_status)
+        return int((await self._session.execute(stmt)).scalar_one())
+
+    async def set_approval(
+        self,
+        source: Source,
+        *,
+        status: ApprovalStatus,
+        crawl_enabled: bool | None = None,
+    ) -> None:
+        """Record an approval decision.
+
+        `crawl_enabled` stays a separate act. Approving a source states that
+        its content is appropriate to ingest; enabling the crawl states that
+        AUra should go and fetch it on a schedule. Collapsing the two would
+        mean an approval silently started network traffic.
+
+        Revoking approval always disables the crawl, because the reverse
+        asymmetry is dangerous: a source that is no longer approved must not
+        keep being fetched by the scheduler.
+        """
+        source.approval_status = status
+        if status is not ApprovalStatus.APPROVED:
+            source.crawl_enabled = False
+        elif crawl_enabled is not None:
+            source.crawl_enabled = crawl_enabled
+        await self._session.flush()
+
     async def mark_crawl_attempted(self, source: Source, *, succeeded: bool) -> None:
         """Record a crawl attempt.
 

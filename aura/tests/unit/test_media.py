@@ -77,9 +77,7 @@ class TestFormatRegistration:
         ("fmt", "wrong_family"),
         [("mp3", FileFamily.PDF), ("mp4", FileFamily.IMAGE), ("flac", FileFamily.PDF)],
     )
-    def test_media_bytes_are_rejected_for_the_wrong_family(
-        self, media_fixtures, fmt, wrong_family
-    ):
+    def test_media_bytes_are_rejected_for_the_wrong_family(self, media_fixtures, fmt, wrong_family):
         """A renamed file must not pass as another family."""
         header = media_fixtures[fmt].read_bytes()[:16]
         assert not sniff_matches_family(header, wrong_family)

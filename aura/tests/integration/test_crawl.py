@@ -446,6 +446,37 @@ class TestFailureKeepsTheLastGoodVersion:
         assert run.status is CrawlStatus.FAILED
         assert run.http_status == 503
 
+    @respx.mock
+    async def test_the_failed_run_survives_the_job_runners_rollback(self, service, db_session):
+        """The evidence of a failure must outlive the failure.
+
+        `JobRunner._run_handler` wraps the handler in a transaction and rolls
+        it back on any exception. A crawl run recorded and then re-raised is
+        therefore discarded unless it is committed first — which is how 92
+        real HTTP 403 responses from AU Bank left `crawl_runs` completely
+        empty, with the status codes recoverable only from `processing_errors`.
+
+        The assertion that matters is the one after the rollback. The test
+        above passes either way, because it reads back through the same
+        uncommitted session.
+        """
+        from app.services.ingestion.web.fetcher import FetchFailedError
+
+        source = await _source(db_session, "crawl_403_evidence")
+        respx.get(URL).mock(return_value=httpx.Response(403))
+
+        with pytest.raises(FetchFailedError):
+            await service.crawl(source.id, source.owner_id)
+
+        # Exactly what the runner does next.
+        await db_session.rollback()
+
+        run = await CrawlRunRepository(db_session).latest_for_source(source.id, source.owner_id)
+        assert run is not None, "the crawl run was rolled back with the failure"
+        assert run.status is CrawlStatus.FAILED
+        assert run.http_status == 403
+        assert run.finished_at is not None
+
 
 class TestPolicyRefusals:
     @respx.mock

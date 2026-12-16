@@ -36,8 +36,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import IngestionJob, JobStatus, JobType, ProcessingStatus
+from app.db.models import IngestionJob, JobStatus, JobType, ProcessingStatus, VersionStatus
+from app.repositories.documents import DocumentRepository
 from app.repositories.jobs import IngestionJobRepository, ProcessingErrorRepository
+from app.repositories.source_versions import SourceVersionRepository
+from app.repositories.sources import SourceRepository
 
 if TYPE_CHECKING:
     from app.services.ingestion.pipeline import IngestionOutcome
@@ -260,7 +263,6 @@ class JobRunner:
         """
         if job.document_id is None:
             return
-        from app.repositories.documents import DocumentRepository
 
         documents = DocumentRepository(session)
         document = await documents.get_for_owner(job.document_id, job.owner_id)
@@ -291,7 +293,87 @@ class JobRunner:
 
         pipeline = build_pipeline(session, self._settings)
         outcome: IngestionOutcome = await pipeline.process(job.document_id, owner_id)
-        return _outcome_detail(outcome)
+
+        detail = _outcome_detail(outcome)
+        version_detail = await self._settle_source_version(
+            session, job.document_id, owner_id, outcome
+        )
+        if version_detail:
+            detail.update(version_detail)
+        return detail
+
+    async def _settle_source_version(
+        self,
+        session: AsyncSession,
+        document_id: uuid.UUID,
+        owner_id: uuid.UUID,
+        outcome: IngestionOutcome,
+    ) -> dict[str, object]:
+        """Promote or fail the source version a document was imported as.
+
+        Only the supplied-document import binds a document to a PENDING
+        version (`services/ingestion/importing.py`); an ordinary upload has no
+        `source_version_id` and falls straight through. The crawl path settles
+        its own version inside `CrawlService`, and its version is no longer
+        PENDING by the time anything reaches here, so this cannot double-act.
+
+        Promotion lives here rather than in the request handler because this is
+        the first point at which the chunks and embeddings actually exist. An
+        import that returned "active" from the API would be claiming success
+        from a queued job.
+        """
+        from app.services.ingestion.versioning import VersioningService
+
+        documents = DocumentRepository(session)
+        document = await documents.get_for_owner(document_id, owner_id)
+        if document is None or document.source_version_id is None or document.source_id is None:
+            return {}
+
+        versions = SourceVersionRepository(session)
+        version = await versions.get_for_owner(document.source_version_id, owner_id)
+        if version is None or version.status is not VersionStatus.PENDING:
+            return {}
+
+        sources = SourceRepository(session)
+        source = await sources.get_for_owner(document.source_id, owner_id)
+        if source is None:
+            return {}
+
+        versioning = VersioningService(session)
+        previous_active = await versions.active_for_source(source.id, owner_id)
+
+        # Same refusal as the crawl path: a version that extracted to nothing
+        # must not replace one that has content. A reformatted export that
+        # breaks extraction looks exactly like a page that became empty, and
+        # promoting it would silently blank a fee schedule.
+        emptied = (
+            outcome.status is ProcessingStatus.COMPLETED
+            and outcome.chunks_created == 0
+            and previous_active is not None
+        )
+
+        if outcome.status is not ProcessingStatus.COMPLETED or emptied:
+            reason = (
+                "The supplied file produced no indexable text while the current "
+                "version has content. Keeping the existing version."
+                if emptied
+                else outcome.message or f"Processing ended as {outcome.status.value}."
+            )
+            await versioning.abandon_version(
+                version, reason, kept_active=previous_active is not None
+            )
+            await session.commit()
+            return {
+                "source_version_status": VersionStatus.FAILED.value,
+                "source_version_detail": reason,
+            }
+
+        await versioning.promote_version(version, source)
+        await session.commit()
+        return {
+            "source_version_status": VersionStatus.ACTIVE.value,
+            "source_version_number": version.version_number,
+        }
 
     async def _do_source_crawl(
         self, session: AsyncSession, job_id: uuid.UUID, owner_id: uuid.UUID

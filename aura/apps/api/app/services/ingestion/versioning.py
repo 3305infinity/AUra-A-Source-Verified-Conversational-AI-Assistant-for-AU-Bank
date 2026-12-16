@@ -242,13 +242,27 @@ class VersioningService:
         await self._versions.attach_document(context.version, document_id)
 
     async def complete_version(self, context: VersionContext, source: Source) -> SourceVersion:
+        """Promote a processed version and refresh the source's caches."""
+        return await self.promote_version(context.version, source)
+
+    async def fail_version(self, context: VersionContext, error: str) -> None:
+        """Mark a version failed. The previously ACTIVE version is untouched."""
+        await self.abandon_version(
+            context.version, error, kept_active=context.previous_active_id is not None
+        )
+
+    async def promote_version(self, version: SourceVersion, source: Source) -> SourceVersion:
         """Promote a processed version and refresh the source's caches.
 
         One transaction: demote the old, promote the new, update the
         denormalised columns. A caller that commits after this cannot leave the
         cache disagreeing with `source_versions`.
+
+        Takes the version rather than a `VersionContext` so a caller that did
+        not open it can still finish it. That is the import path: the version
+        is opened in the API request and promoted later, in the worker, where
+        the context object no longer exists.
         """
-        version = context.version
         await self._versions.promote(version)
         await self._sources.set_current_version(
             source,
@@ -257,17 +271,19 @@ class VersioningService:
         )
         return version
 
-    async def fail_version(self, context: VersionContext, error: str) -> None:
+    async def abandon_version(
+        self, version: SourceVersion, error: str, *, kept_active: bool = False
+    ) -> None:
         """Mark a version failed. The previously ACTIVE version is untouched.
 
         This is the rollback: there is nothing to undo, because nothing was
         overwritten. The old version never stopped being ACTIVE.
         """
-        await self._versions.mark_failed(context.version, error)
+        await self._versions.mark_failed(version, error)
         logger.warning(
             "source_version_failed",
-            version_number=context.version.version_number,
-            kept_active=context.previous_active_id is not None,
+            version_number=version.version_number,
+            kept_active=kept_active,
         )
 
     async def active_version(self, source: Source) -> SourceVersion | None:

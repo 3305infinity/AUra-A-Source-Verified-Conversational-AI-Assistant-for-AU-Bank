@@ -24,10 +24,20 @@ every answer can be traced back to the source it came from.
 | Real BGE-M3 embeddings, 1024-dim, persisted to pgvector | Working |
 | Document versioning and change detection | Working |
 | Background ingestion via Celery, with retry that cannot duplicate rows | Working |
+| Source crawl / versions / jobs APIs | Working |
+| Admin source approval, with ordinary users locked out | Working |
+| Supplied-document import, with provenance and version history | Working |
+| OCR | Implemented, **unverified** (tesseract absent here) |
+| Hindi *speech* transcription | **Blocked** — no Hindi TTS voice to build a fixture |
+| The AU Bank corpus itself | **Blocked** — 195 sources approved, 0 fetched |
 | Chat, retrieval, reranking, frontend | **Not built** — Phase 3 |
 
-Everything in that table is covered by executed tests. The current suite is
-**586 passed, 2 skipped**.
+Everything marked Working is covered by executed tests. The current suite is
+**586 passed, 2 skipped**, with ruff and mypy clean.
+
+`aura/README.md` carries the full breakdown, split by evidence strength:
+verified with real models, tested with mocked providers, implemented but
+unverified, not implemented, and blocked.
 
 ## Design commitments
 
@@ -38,9 +48,14 @@ These are the constraints the project is built against, not aspirations:
   content is sent to a third-party AI service. External ASR is implemented as
   *disabled* and stays that way until terms, hosting region and approval are
   verified in writing.
-- **Only approved sources are crawled.** The crawler works from an explicit
-  allowlist, honours robots.txt, refuses private/internal addresses, and
-  re-checks policy on every redirect hop.
+- **Only approved sources are crawled.** Four independent conditions must all
+  hold before a fetch: the domain is on an operator-maintained allowlist file,
+  an administrator approved the source, the crawl is enabled, and the source is
+  active. The crawler honours robots.txt, refuses private/internal addresses,
+  and re-checks policy on every redirect hop.
+- **Approval authority lives outside the database.** Administrators are named
+  in server configuration, not in a `users` column, so no API request can grant
+  it. An ordinary user cannot approve their own source.
 - **Retrieved web content is untrusted data.** It is never treated as
   instructions.
 - **Fail closed.** Missing auth configuration returns 503, never anonymous
@@ -90,3 +105,10 @@ Recorded here rather than left for a reader to discover:
   have only been run on CPU.
 - **OCR is implemented but unverified** — the tesseract binary is absent here.
 - **Retrieval quality is unmeasured.** The test corpus is a handful of chunks.
+- **No AU Bank content has been ingested.** 200 sources were discovered from
+  the bank's own sitemaps and 195 approved, but every fetch is answered `403`
+  by AU Bank's edge protection — the identical request from `curl` succeeds.
+  No bypass was attempted, and no other bank's content was substituted.
+  Crawling is paused; the import route for an officially supplied corpus is
+  built and tested. See `aura/docs/corpus.md` and
+  `aura/docs/access-request.md`.
