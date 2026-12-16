@@ -1,0 +1,460 @@
+"""Crawling one approved source, end to end.
+
+Sequence for a single source — there is no link discovery anywhere in this
+module, by design (Step 11: "Do not create a broad crawler that discovers
+unrestricted links across the bank website"). AUra fetches exactly the URLs an
+operator registered and approved, and nothing else:
+
+    fetch (policy-enforced)
+      → extract text and compute a stable content hash
+      → compare against the ACTIVE version
+      → unchanged?  record the run, stop
+      → changed?    open a PENDING version
+                      → store the bytes
+                      → create a document bound to that version
+                      → run the normal ingestion pipeline
+                      → success: promote;  failure: mark FAILED
+
+The previous ACTIVE version keeps serving for the whole of that last step. If
+anything fails, it is still serving, and the failed attempt is a FAILED row
+rather than a hole where the content used to be.
+
+Error handling splits deliberately:
+
+* **Policy refusals** (not approved, robots disallow, SSRF, a login URL) are
+  recorded as a SKIPPED crawl run and returned, not raised. Retrying would
+  never help, and raising would spin the job through its retry budget to reach
+  the same answer.
+* **Transport failures** (timeout, 5xx, connection reset) are recorded as a
+  FAILED run and then re-raised, so the job's normal retry policy applies.
+
+Crawled bytes are untrusted throughout. They are stored and parsed, never
+executed, and every resulting chunk carries `untrusted: True`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.logging import get_logger
+from app.db.models import ApprovalStatus, CrawlStatus, Document, ProcessingStatus, Source
+from app.repositories.documents import DocumentRepository
+from app.repositories.source_versions import CrawlRunRepository
+from app.repositories.sources import SourceRepository
+from app.services.ingestion.normalization import content_fingerprint
+from app.services.ingestion.pipeline import build_pipeline
+from app.services.ingestion.versioning import ChangeDecision, VersioningService
+from app.services.ingestion.web.fetcher import (
+    FetchFailedError,
+    FetchRefusedError,
+    FetchResult,
+    WebFetcher,
+)
+from app.services.storage.local import LocalStorage
+
+logger = get_logger(__name__)
+
+#: Extension by content type, so the registry resolves the right extractor.
+_EXTENSION_BY_TYPE = {
+    "text/html": ".html",
+    "application/xhtml+xml": ".html",
+    "application/pdf": ".pdf",
+    "text/plain": ".txt",
+    "text/markdown": ".md",
+    "text/csv": ".csv",
+}
+
+
+#: Refusal code -> crawl status. Each has a different remedy, so they are not
+#: collapsed into one SKIPPED. Codes come from `WebFetcher`; anything
+#: unrecognised falls back to SKIPPED_NOT_APPROVED, which is the safe reading.
+_REFUSAL_STATUS = {
+    "robots_disallowed": CrawlStatus.SKIPPED_ROBOTS,
+    "not_approved": CrawlStatus.SKIPPED_NOT_APPROVED,
+    "invalid_url": CrawlStatus.SKIPPED_NOT_APPROVED,
+    "ssrf_blocked": CrawlStatus.SKIPPED_NOT_APPROVED,
+    # These three describe a response we cannot use rather than a source we
+    # may not touch, so they are failures of the attempt, not policy skips.
+    "unsupported_content_type": CrawlStatus.FAILED,
+    "response_too_large": CrawlStatus.FAILED,
+    "too_many_redirects": CrawlStatus.FAILED,
+}
+
+
+class CrawlError(RuntimeError):
+    """A crawl could not be carried out at all."""
+
+
+@dataclass(frozen=True, slots=True)
+class CrawlResult:
+    source_id: uuid.UUID
+    status: CrawlStatus
+    decision: ChangeDecision | None = None
+    version_number: int | None = None
+    document_id: uuid.UUID | None = None
+    content_hash: str | None = None
+    http_status: int | None = None
+    bytes_fetched: int | None = None
+    chunks_created: int = 0
+    embeddings_created: int = 0
+    embeddings_reused: int = 0
+    message: str | None = None
+    warnings: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def changed(self) -> bool:
+        return self.status is CrawlStatus.SUCCESS_CHANGED
+
+    def as_detail(self) -> dict[str, object]:
+        """Flatten into the job's stored result.
+
+        Counts are the real ones. A crawl that changed nothing says so rather
+        than reporting a success with invented numbers.
+        """
+        return {
+            "source_id": str(self.source_id),
+            "crawl_status": self.status.value,
+            "change_decision": self.decision.value if self.decision else None,
+            "version_number": self.version_number,
+            "document_id": str(self.document_id) if self.document_id else None,
+            "content_hash": self.content_hash,
+            "http_status": self.http_status,
+            "bytes_fetched": self.bytes_fetched,
+            "chunks_created": self.chunks_created,
+            "embeddings_created": self.embeddings_created,
+            "embeddings_reused": self.embeddings_reused,
+            "warnings": list(self.warnings[:20]),
+            "message": self.message,
+        }
+
+
+class CrawlService:
+    """Crawls one registered source. Never discovers new URLs."""
+
+    def __init__(
+        self,
+        *,
+        session: AsyncSession,
+        settings: Settings,
+        fetcher: WebFetcher | None = None,
+        storage: LocalStorage | None = None,
+    ) -> None:
+        self._session = session
+        self._settings = settings
+        self._fetcher = fetcher or WebFetcher(settings)
+        self._storage = storage or LocalStorage(settings.storage_root)
+        self._sources = SourceRepository(session)
+        self._runs = CrawlRunRepository(session)
+        self._versioning = VersioningService(session)
+
+    async def crawl(
+        self,
+        source_id: uuid.UUID,
+        owner_id: uuid.UUID,
+        *,
+        job_id: uuid.UUID | None = None,
+    ) -> CrawlResult:
+        source = await self._sources.get_for_owner(source_id, owner_id)
+        if source is None:
+            raise CrawlError("source not found for this owner")
+
+        run = await self._runs.start(source_id=source_id, owner_id=owner_id, job_id=job_id)
+
+        refusal = self._precheck(source)
+        if refusal is not None:
+            await self._runs.finish(
+                run, status=CrawlStatus.SKIPPED_NOT_APPROVED, error_message=refusal
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=False)
+            return CrawlResult(
+                source_id=source_id,
+                status=CrawlStatus.SKIPPED_NOT_APPROVED,
+                message=refusal,
+            )
+
+        assert source.canonical_url is not None  # guaranteed by _precheck
+
+        # -- fetch -------------------------------------------------------
+        try:
+            fetched = await self._fetcher.fetch(source.canonical_url)
+        except FetchRefusedError as exc:
+            # Policy said no. Retrying cannot change that, so this is a skip,
+            # not a failure, and the job completes rather than burning retries.
+            # The specific status matters: "approve the source", "the site
+            # disallows us" and "the response was unusable" have different
+            # remedies, and a single SKIPPED would tell an operator nothing.
+            status = _REFUSAL_STATUS.get(exc.code, CrawlStatus.SKIPPED_NOT_APPROVED)
+            await self._runs.finish(run, status=status, error_message=exc.reason)
+            await self._sources.mark_crawl_attempted(source, succeeded=False)
+            logger.info("crawl_skipped", code=exc.code)
+            return CrawlResult(source_id=source_id, status=status, message=exc.reason)
+        except FetchFailedError as exc:
+            # Transport-level. Record it, then re-raise so the job retries.
+            await self._runs.finish(
+                run,
+                status=CrawlStatus.FAILED,
+                http_status=exc.status_code,
+                error_message=exc.reason,
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=False)
+            raise
+
+        # -- extract and hash --------------------------------------------
+        extraction = self._extract(fetched)
+        if extraction is None:
+            message = "Fetched content produced no extractable text."
+            await self._runs.finish(
+                run,
+                status=CrawlStatus.FAILED,
+                http_status=fetched.status_code,
+                bytes_fetched=fetched.byte_size,
+                error_message=message,
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=False)
+            return CrawlResult(
+                source_id=source_id,
+                status=CrawlStatus.FAILED,
+                http_status=fetched.status_code,
+                bytes_fetched=fetched.byte_size,
+                message=message,
+            )
+
+        content_hash, title, effective_date, extra = extraction
+
+        # -- change detection --------------------------------------------
+        change = await self._versioning.detect_change(source, content_hash)
+        if not change.requires_processing:
+            await self._runs.finish(
+                run,
+                status=CrawlStatus.SUCCESS_UNCHANGED,
+                http_status=fetched.status_code,
+                content_hash=content_hash,
+                bytes_fetched=fetched.byte_size,
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=True)
+            logger.info("crawl_unchanged", version=change.previous_version_number)
+            return CrawlResult(
+                source_id=source_id,
+                status=CrawlStatus.SUCCESS_UNCHANGED,
+                decision=change.decision,
+                version_number=change.previous_version_number,
+                content_hash=content_hash,
+                http_status=fetched.status_code,
+                bytes_fetched=fetched.byte_size,
+                message=change.reason,
+            )
+
+        # -- new version --------------------------------------------------
+        context = await self._versioning.open_version(
+            source,
+            change,
+            fetched_url=fetched.final_url,
+            title=title,
+            http_status=fetched.status_code,
+            content_type=fetched.content_type,
+            byte_size=fetched.byte_size,
+            effective_date=effective_date,
+            metadata={
+                "etag": fetched.headers.get("etag"),
+                "last-modified": fetched.headers.get("last-modified"),
+                "redirects": list(fetched.redirects),
+                **extra,
+            },
+        )
+
+        document = await self._store_document(source, fetched, context.version.id, title)
+        await self._versioning.attach_document(context, document.id)
+
+        # Same storage the bytes were just written to — see `build_pipeline`.
+        pipeline = build_pipeline(self._session, self._settings, storage=self._storage)
+        outcome = await pipeline.process(document.id, source.owner_id)
+
+        # A page that extracts to nothing is COMPLETED as far as the pipeline
+        # is concerned — nothing failed, there was simply no text. Promoting
+        # that over a version that *did* have content would silently replace a
+        # fee schedule with an empty one, and a site redesign that breaks
+        # extraction looks exactly like this. Refuse, and keep the good
+        # version serving until someone looks.
+        emptied = (
+            outcome.status is ProcessingStatus.COMPLETED
+            and outcome.chunks_created == 0
+            and context.previous_active_id is not None
+        )
+
+        if outcome.status is not ProcessingStatus.COMPLETED or emptied:
+            message = (
+                "The fetched page produced no indexable text while the current "
+                "version has content. Keeping the existing version; this usually "
+                "means the page changed shape rather than becoming empty."
+                if emptied
+                else outcome.message or f"Processing ended as {outcome.status.value}."
+            )
+            await self._versioning.fail_version(context, message)
+            await self._runs.finish(
+                run,
+                status=CrawlStatus.FAILED,
+                http_status=fetched.status_code,
+                content_hash=content_hash,
+                bytes_fetched=fetched.byte_size,
+                source_version_id=context.version.id,
+                error_message=message,
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=False)
+            logger.warning(
+                "crawl_version_failed",
+                version_number=context.version.version_number,
+                status=outcome.status.value,
+            )
+            return CrawlResult(
+                source_id=source_id,
+                status=CrawlStatus.FAILED,
+                decision=change.decision,
+                version_number=context.version.version_number,
+                document_id=document.id,
+                content_hash=content_hash,
+                http_status=fetched.status_code,
+                bytes_fetched=fetched.byte_size,
+                message=message,
+                warnings=outcome.warnings,
+            )
+
+        await self._versioning.complete_version(context, source)
+        await self._runs.finish(
+            run,
+            status=CrawlStatus.SUCCESS_CHANGED,
+            http_status=fetched.status_code,
+            content_hash=content_hash,
+            bytes_fetched=fetched.byte_size,
+            source_version_id=context.version.id,
+        )
+        await self._sources.mark_crawl_attempted(source, succeeded=True)
+
+        logger.info(
+            "crawl_completed",
+            version_number=context.version.version_number,
+            decision=change.decision.value,
+            chunks=outcome.chunks_created,
+            embeddings_reused=outcome.embeddings_reused,
+        )
+        return CrawlResult(
+            source_id=source_id,
+            status=CrawlStatus.SUCCESS_CHANGED,
+            decision=change.decision,
+            version_number=context.version.version_number,
+            document_id=document.id,
+            content_hash=content_hash,
+            http_status=fetched.status_code,
+            bytes_fetched=fetched.byte_size,
+            chunks_created=outcome.chunks_created,
+            embeddings_created=outcome.embeddings_created,
+            embeddings_reused=outcome.embeddings_reused,
+            message=change.reason,
+            warnings=outcome.warnings,
+        )
+
+    # ------------------------------------------------------------------ #
+    # Helpers
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _precheck(source: Source) -> str | None:
+        """Reasons not to crawl that are knowable without any network call."""
+        if not source.canonical_url:
+            return "Source has no canonical URL to fetch."
+        if not source.is_active:
+            return "Source is not active."
+        if source.approval_status is not ApprovalStatus.APPROVED:
+            return (
+                f"Source approval status is '{source.approval_status.value}'. "
+                "Only approved sources are crawled."
+            )
+        return None
+
+    def _extract(
+        self, fetched: FetchResult
+    ) -> tuple[str, str | None, date | None, dict[str, Any]] | None:
+        """Compute the comparison hash for fetched content.
+
+        Returns `(content_hash, title, effective_date, metadata)`, or None when
+        the response yielded nothing usable.
+
+        The hash basis differs by type, and the difference is the point:
+
+        * **HTML** is parsed first, and the hash is of the extracted, normalised
+          *text*. A page is a rendered template — reflowed markup, a rotated
+          banner or a CSRF token must not read as a content change, or every
+          crawl would re-embed the whole corpus.
+        * **PDF and other binaries** are hashed as raw bytes. These are
+          published artefacts, not templates: if the bytes changed, the file
+          was republished, and there is no boilerplate to normalise away.
+          Parsing them here just to hash would also mean extracting twice,
+          since the pipeline extracts again downstream.
+        """
+        if fetched.is_html:
+            from app.services.ingestion.extractors.text import decode_bytes
+            from app.services.ingestion.web.html import extract_html
+
+            html, _encoding, _lossy = decode_bytes(fetched.content)
+            extraction = extract_html(
+                html,
+                source_url=fetched.final_url,
+                crawled_at=fetched.fetched_at.isoformat(),
+            )
+            if not extraction.text.strip():
+                return None
+            return (
+                content_fingerprint(extraction.text),
+                extraction.title,
+                extraction.effective_date,
+                {
+                    "hash_basis": "normalised_text",
+                    "section_count": extraction.metadata.get("section_count"),
+                    "table_count": extraction.metadata.get("table_count"),
+                },
+            )
+
+        if not fetched.content:
+            return None
+        return (fetched.raw_sha256, None, None, {"hash_basis": "raw_bytes"})
+
+    async def _store_document(
+        self,
+        source: Source,
+        fetched: FetchResult,
+        version_id: uuid.UUID,
+        title: str | None,
+    ) -> Document:
+        """Write the fetched bytes and register the document that holds them."""
+        extension = _EXTENSION_BY_TYPE.get(fetched.content_type, ".bin")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        filename = f"{source.id}-{stamp}{extension}"
+
+        async def _stream() -> AsyncIterator[bytes]:
+            yield fetched.content
+
+        stored = await self._storage.write_stream(
+            _stream(),
+            owner_id=source.owner_id,
+            max_bytes=self._settings.crawl_max_response_bytes,
+        )
+
+        return await DocumentRepository(self._session).create(
+            owner_id=source.owner_id,
+            original_filename=filename,
+            storage_key=stored.storage_key,
+            mime_type=fetched.content_type,
+            file_size=stored.size_bytes,
+            content_hash=stored.sha256,
+            source_id=source.id,
+            source_version_id=version_id,
+            title=title,
+            processing_status=ProcessingStatus.PENDING,
+        )

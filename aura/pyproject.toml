@@ -1,0 +1,198 @@
+[build-system]
+requires = ["setuptools>=75.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aura-api"
+version = "0.1.0"
+description = "AUra — conversational banking information assistant (Phase 1 backend foundation)"
+requires-python = ">=3.11,<3.12"
+license = { text = "Proprietary" }
+
+# ---------------------------------------------------------------------------
+# Runtime dependencies. Every version is pinned exactly: no wildcards, no
+# floors-without-ceilings. Phase 0 (DEPENDENCY_REPORT.md, SEC-20) found that
+# 7 of 17 Cook_GPT dependencies were completely unbounded, which made builds
+# irreproducible and supply-chain review impossible.
+# ---------------------------------------------------------------------------
+dependencies = [
+    "fastapi==0.115.6",
+    "uvicorn[standard]==0.34.0",
+    "pydantic==2.10.4",
+    "pydantic-settings==2.7.0",
+    "sqlalchemy==2.0.36",
+    "asyncpg==0.30.0",
+    "greenlet==3.1.1",
+    "alembic==1.14.0",
+    "pgvector==0.3.6",
+    "pyjwt[crypto]==2.10.1",
+    "httpx==0.28.1",
+    "python-multipart==0.0.20",
+    "structlog==24.4.0",
+    # NOTE: no libmagic binding. Content sniffing is implemented from an
+    # explicit signature table in services/upload_validation.py — auditable,
+    # no native dependency, and covers exactly the allowlisted formats.
+    # Document extraction (pure-Python, no system binaries required)
+    "pypdf==5.1.0",
+    "charset-normalizer==3.4.1",
+    "pillow==11.1.0",
+    # Phase 2 — background processing. Celery is a core dependency because the
+    # API dispatches jobs; the worker's heavy extras stay optional.
+    "celery==5.4.0",
+    # kombu is pinned DIRECTLY, not left to Celery's `>=5.3.4,<6.0` range.
+    # Resolving that range freely picks kombu 5.7.0, which requires redis-py
+    # >= 6.1.0 and raises `VersionMismatch` at connect time against the
+    # redis-py pinned below. This is precisely the unbounded-transitive-pin
+    # failure Phase 0 DEPENDENCY_REPORT.md flagged, so it is pinned here.
+    "kombu==5.4.2",
+    "redis==5.2.1",
+    # Phase 2 — approved-source web ingestion.
+    "beautifulsoup4==4.12.3",
+    "lxml==5.3.0",
+    "PyYAML==6.0.2",
+]
+
+[project.optional-dependencies]
+# --- OCR -------------------------------------------------------------------
+# Requires the `tesseract` system binary. The image extractor degrades to an
+# explicit PROVIDER_UNAVAILABLE status when this is absent (never silently).
+ocr = [
+    "pytesseract==0.3.13",
+]
+
+# --- Local embeddings ------------------------------------------------------
+# BGE-M3 via sentence-transformers. This is a multi-GB install (torch) and
+# downloads a ~2.2 GB model on first use. Deliberately NOT a core dependency:
+# the application must start, migrate and serve without it, and unit tests use
+# the deterministic fake provider instead. See docs/provider-decisions.md.
+embeddings-local = [
+    "sentence-transformers==3.3.1",
+    # torch >= 2.6 is REQUIRED, not merely preferred. transformers refuses to
+    # call `torch.load` on anything older because of CVE-2025-32434 (an RCE in
+    # torch.load that `weights_only=True` does not close), so loading BGE-M3
+    # with the Phase 1 pin of 2.5.1 fails outright. Found by running the real
+    # model in Phase 2 — Phase 1 never loaded it, so the vulnerable pin went
+    # unnoticed.
+    "torch==2.6.0",
+]
+
+# --- Local ASR -------------------------------------------------------------
+# faster-whisper runs fully on-device. No audio leaves the host. This is the
+# only ASR provider permitted to be enabled today; see docs/provider-decisions.md
+# for why every hosted provider remains disabled pending approval.
+asr-local = [
+    "faster-whisper==1.1.0",
+]
+
+# --- Media -----------------------------------------------------------------
+# Video audio-track extraction. Also requires the `ffmpeg` system binary.
+media = [
+    "av==13.1.0",
+]
+
+# --- Browser rendering -----------------------------------------------------
+# Playwright, for the small number of pages that genuinely require JavaScript.
+# Needs `playwright install chromium` as a separate step. Opt-in per
+# deployment: a headless browser is a large install and real attack surface,
+# so it is never enabled by default. See docs/provider-decisions.md.
+render = [
+    "playwright==1.49.1",
+]
+
+test = [
+    "pytest==8.3.4",
+    "pytest-asyncio==0.25.0",
+    "pytest-cov==6.0.0",
+    "httpx==0.28.1",
+    "asgi-lifespan==2.1.0",
+    "respx==0.22.0",
+]
+
+# `dev` includes `test`: Phase 1 documented `pip install -e ".[dev]"` followed
+# by `pytest`, which did not actually install pytest.
+dev = [
+    "ruff==0.8.4",
+    "mypy==1.14.0",
+    "types-aiofiles==24.1.0.20240626",
+    "types-PyYAML==6.0.12.20240917",
+    "types-beautifulsoup4==4.12.0.20241020",
+    "aura-api[test]",
+]
+
+[tool.setuptools.packages.find]
+where = ["apps/api"]
+include = ["app*"]
+
+# ---------------------------------------------------------------------------
+# Tooling
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+minversion = "8.0"
+pythonpath = ["apps/api"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+]
+markers = [
+    "redis: needs a reachable Redis broker (docker compose up -d redis)",
+    "network: performs a real outbound HTTP request",
+    "asr_local: needs the asr-local extra and a downloaded Whisper model",
+    "db: requires a live PostgreSQL database with the pgvector extension",
+    "real_embeddings: requires the real BGE-M3 model to be downloaded locally",
+    "ocr: requires the tesseract system binary",
+    "ffmpeg: requires the ffmpeg system binary",
+]
+filterwarnings = [
+    "error::DeprecationWarning:app.*",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["apps/api", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "N", "UP", "B", "A", "C4", "SIM", "RUF", "S"]
+ignore = [
+    "S101",  # assert is fine in tests
+    "B008",  # FastAPI Depends() in defaults is the documented idiom
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106", "S108"]
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "apps/api"
+plugins = ["pydantic.mypy"]
+warn_unused_configs = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+# Optional-extra dependencies. They are imported lazily inside the providers
+# that need them and are not installed in the default environment, so mypy has
+# nothing to resolve. Listed explicitly rather than with a blanket
+# `ignore_missing_imports` so a genuinely missing first-party module is an error.
+module = [
+    "pgvector.*",
+    "pytesseract.*",
+    "pdf2image.*",
+    "sentence_transformers.*",
+    "torch.*",
+    "faster_whisper.*",
+    "av.*",
+    "playwright.*",
+    # Celery ships partial annotations; its decorators defeat strict checking
+    # of task signatures without adding safety.
+    "celery.*",
+    "kombu.*",
+]
+ignore_missing_imports = true

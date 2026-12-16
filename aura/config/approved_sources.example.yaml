@@ -1,0 +1,76 @@
+# =============================================================================
+# AUra — approved source allowlist
+#
+# Copy to `config/approved_sources.yaml` and add only URLs that AU Bank has
+# approved in writing for ingestion.
+#
+#   cp config/approved_sources.example.yaml config/approved_sources.yaml
+#
+# THIS FILE IS DELIBERATELY EMPTY OF URLS.
+#
+# No AU Bank URL is listed here, and none should be added by guesswork. A
+# plausible-looking entry is worse than no entry: it reads as authoritative,
+# and a reviewer cannot tell an approved source from an invented one. Phase 2
+# Step 4 is explicit — "Do not assume that every AU Bank URL or third-party
+# document is approved" and "Do not invent source URLs".
+#
+# With this file absent or empty, NOTHING is crawlable. That is the intended
+# default, not a misconfiguration. There is no wildcard and no implicit
+# allowance for the bank's own domain.
+#
+# Registering a source is still not enough to fetch it. A crawl requires all
+# four of:
+#   1. the domain and path on this allowlist,
+#   2. the source row `approval_status = approved`,
+#   3. `is_active = true`,
+#   4. `crawl_enabled = true`.
+# =============================================================================
+
+approved_sources: []
+
+# -----------------------------------------------------------------------------
+# Format reference. These entries are COMMENTED OUT and use example.com, which
+# is reserved by RFC 2606 and cannot resolve to anything real.
+# -----------------------------------------------------------------------------
+#
+# approved_sources:
+#   # Exact host only. www.example.com would NOT match this entry.
+#   - domain: example.com
+#     note: "Approved 2026-01-15 by <name>, ref TICKET-123"
+#
+#   # Subdomains included. Note the matching requires a dot boundary, so
+#   # `notexample.com` does not match `example.com`.
+#   - domain: example.com
+#     include_subdomains: true
+#     note: "Approved for all public product subdomains"
+#
+#   # Restricted to specific paths. Anything outside these prefixes is refused
+#   # even though the domain is approved.
+#   - domain: www.example.com
+#     path_prefixes:
+#       - /personal-banking/
+#       - /interest-rates/
+#       - /service-charges/
+#     note: "Public product pages only"
+#
+#   # Denials always win over allows, including over a broader path_prefix.
+#   - domain: www.example.com
+#     path_prefixes:
+#       - /
+#     denied_path_prefixes:
+#       - /careers/
+#       - /press/
+#     note: "Everything public except careers and press"
+#
+# -----------------------------------------------------------------------------
+# Always refused, regardless of what appears above
+# -----------------------------------------------------------------------------
+#
+#   * Login, net-banking, OTP, KYC, statement and any customer-specific page.
+#     Matched on the URL path and rejected before a request is made.
+#   * Any host resolving to a private, loopback, link-local or reserved
+#     address — including the cloud metadata endpoint at 169.254.169.254.
+#   * Any scheme other than http/https.
+#   * URLs carrying embedded credentials (https://user:pass@host).
+#   * Redirect targets that fail any of the above. Every hop is re-checked, so
+#     a redirect cannot walk off an approved domain.

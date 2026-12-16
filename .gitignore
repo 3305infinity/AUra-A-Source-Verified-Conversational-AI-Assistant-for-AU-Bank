@@ -1,0 +1,45 @@
+# Top-level ignores. The product lives in aura/, which carries its own
+# .gitignore for secrets, virtualenvs, caches and uploaded content.
+
+# --- Reference baseline, deliberately untracked -------------------------------
+# Cook_GPT-main is a read-only third-party baseline kept for comparison during
+# the Phase 0 audit. It is someone else's code (~82 MB) and is not part of what
+# AUra ships, so it is not published from this repository.
+Cook_GPT-main/
+
+# --- Audit scaffolding --------------------------------------------------------
+.boundary/
+
+# --- Secrets ------------------------------------------------------------------
+# Belt and braces: aura/.gitignore already covers these, repeated here so a
+# stray environment file anywhere in the tree cannot be staged by accident.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# --- Python -------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# --- Tooling caches -----------------------------------------------------------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Runtime state ------------------------------------------------------------
+var/
+*.log
+
+# --- Editors / OS -------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

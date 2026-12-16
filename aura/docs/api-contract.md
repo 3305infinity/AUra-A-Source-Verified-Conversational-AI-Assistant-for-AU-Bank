@@ -1,0 +1,245 @@
+# API Contract — v1
+
+Base path `/api/v1`. The live OpenAPI schema is at `/openapi.json`, with Swagger
+UI at `/docs` and ReDoc at `/redoc` (all three are disabled when
+`AURA_ENV=production`).
+
+Everything below was read off the implemented routes and schemas, not planned
+ahead of them.
+
+---
+
+## Authentication
+
+All routes except the health probes require:
+
+```
+Authorization: Bearer <Clerk JWT>
+```
+
+The token is verified — signature against Clerk's JWKS, plus `exp`, `nbf`,
+`iat`, `iss` and (when configured) `aud`. The authenticated identity is the
+verified `(iss, sub)` pair, stored **verbatim**.
+
+**There is no request field anywhere in this API that names the owner of a
+resource.** Not in a body, not in a form field, not in a query parameter.
+Schemas set `extra="forbid"`, so sending `owner_id` is a `422`, not a silently
+ignored field.
+
+If Clerk is not configured, protected routes return `503 auth_not_configured`.
+They never fall open.
+
+---
+
+## Error envelope
+
+Every error — including validation errors and framework 404/405 — uses one
+shape:
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "Document not found.",
+    "correlation_id": "0f3c...",
+    "details": null
+  }
+}
+```
+
+`correlation_id` also appears on the response as `X-Correlation-ID` and in the
+server logs, so a user can quote it in a support request and an operator can
+find the matching log line. The `message` is a fixed, safe string; raw exception
+text is never returned (Phase 0 SEC-11).
+
+### Codes
+
+| HTTP | `code` | Meaning |
+|---|---|---|
+| 401 | `auth_required` | Missing or malformed `Authorization` header |
+| 401 | `auth_invalid_token` | Signature, claims or algorithm rejected |
+| 401 | `auth_expired_token` | `exp` is past |
+| 401 | `auth_untrusted_issuer` | `iss` is not the configured issuer |
+| 401 | `auth_invalid_audience` | `aud` mismatch |
+| 503 | `auth_not_configured` | Clerk settings absent — fails closed |
+| 403 | `forbidden` | Authenticated but not permitted |
+| 404 | `not_found` | Absent **or** owned by another tenant |
+| 409 | `conflict` | Uniqueness violation |
+| 422 | `validation_error` | Request body/params failed validation |
+| 415 | `unsupported_media_type` | Extension, declared MIME or magic bytes rejected |
+| 413 | `payload_too_large` | Upload exceeded the cap |
+| 503 | `provider_unavailable` | Capability installed but not reachable |
+| 503 | `provider_not_approved` | Capability deliberately disabled |
+| 500 | `internal_error` | Unhandled — details only in logs |
+| 503 | `service_unavailable` | A dependency is down |
+
+**404 vs 403 for another tenant's resource.** A `403` would confirm the resource
+exists, letting an attacker enumerate IDs across tenants. Absent and
+not-yours are deliberately indistinguishable.
+
+---
+
+## Health
+
+Unauthenticated, mounted both at the root and under `/api/v1`.
+
+### `GET /health/live`
+
+```json
+{ "status": "alive" }
+```
+
+Always `200` while the process is up. Consults no dependency, so a database blip
+cannot make an orchestrator kill healthy containers.
+
+### `GET /health/ready`
+
+`200` when ready, `503` when not.
+
+```json
+{
+  "status": "ready",
+  "checks": {
+    "database": { "status": "up" },
+    "pgvector": { "status": "enabled" },
+    "authentication": { "status": "configured", "test_override_enabled": false },
+    "embeddings": { "provider": "fake", "dimension": 1024 },
+    "transcription": { "provider": "disabled" },
+    "ocr": { "provider": "disabled" }
+  }
+}
+```
+
+Database and pgvector failures set `not_ready`. Optional capabilities are
+reported but never fail the probe — they are off by default on purpose. No
+connection string, credential or stack trace appears in any state.
+
+---
+
+## Sources
+
+### `POST /api/v1/sources` → `201`
+
+```json
+{ "title": "AU Bank Savings Account page",
+  "source_type": "web_page",
+  "canonical_url": "https://www.aubank.in/..." }
+```
+
+`source_type` ∈ `web_page | pdf_document | faq | policy | press_release | other`
+(default `other`). `canonical_url` must be `http(s)` — `file://` and
+`javascript:` are rejected at the boundary. `title` is 1–512 chars, non-blank
+after trimming.
+
+`approval_status` is **not** an input. Sources are always created `pending`; a
+client cannot self-approve one. A duplicate `canonical_url` for the same owner
+is `409`.
+
+Response (also the shape of every other source response):
+
+```json
+{ "id": "...", "title": "...", "source_type": "web_page",
+  "canonical_url": "...", "approval_status": "pending",
+  "created_at": "...", "updated_at": "..." }
+```
+
+### `GET /api/v1/sources` → `200`
+
+Query: `limit` (1–100, default 50), `offset` (0–100 000, default 0),
+`approval_status` (`pending | approved | rejected`).
+
+```json
+{ "items": [ /* SourceRead */ ], "total": 3, "limit": 50, "offset": 0 }
+```
+
+`total` counts the caller's rows only.
+
+### `GET /api/v1/sources/{source_id}` → `200` / `404`
+
+---
+
+## Documents
+
+### `POST /api/v1/documents` → `201`
+
+`multipart/form-data`:
+
+| Field | Required | Notes |
+|---|---|---|
+| `file` | yes | The document |
+| `source_id` | no | Must belong to the caller, else `404` |
+
+Accepted (extension **and** magic bytes must agree):
+
+| Family | Extensions | Cap |
+|---|---|---|
+| Document | `.pdf`, `.txt`, `.md`, `.csv` | `AURA_MAX_UPLOAD_BYTES` (default 25 MB) |
+| Image | `.png`, `.jpg`, `.jpeg`, `.webp` | same |
+| Audio | `.wav`, `.mp3`, `.m4a` | `AURA_MAX_MEDIA_UPLOAD_BYTES` (default 100 MB) |
+| Video | `.mp4` | media cap |
+
+Rejections:
+
+- `415` — unknown extension, declared MIME inconsistent with it, or content that
+  does not match its claimed type. `evil.exe.pdf` is rejected here, by bytes
+  (Phase 0 SEC-04).
+- `413` — size cap exceeded. Enforced *during* the stream, so an oversized
+  upload is cut off rather than buffered first (SEC-06).
+- `422` — empty file, or path traversal / control characters in the filename.
+
+The filename is stored for display only. The storage key is
+`<owner_id>/<uuid4>`, derived entirely server-side, so a filename can never
+address another tenant's path (SEC-12).
+
+```json
+{
+  "document": {
+    "id": "...", "original_filename": "rates.pdf", "mime_type": "application/pdf",
+    "file_size": 20480, "content_hash": "<sha256>", "version": 1,
+    "processing_status": "pending", "processing_error": null,
+    "source_id": null, "created_at": "...", "updated_at": "..."
+  },
+  "duplicate_of_existing_content": false
+}
+```
+
+`storage_key` is deliberately not exposed — it is an internal locator and
+publishing it would leak the storage layout.
+
+Re-uploading identical bytes creates a **new version** (`version: 2`) and sets
+`duplicate_of_existing_content: true`, rather than erroring or silently
+discarding. Re-uploads are usually intentional and the history is worth keeping.
+
+`processing_status` ∈ `pending | processing | completed | failed | provider_unavailable`.
+
+### `GET /api/v1/documents` → `200`
+
+Query: `limit`, `offset`, `processing_status`. Same `Page` envelope.
+
+### `GET /api/v1/documents/{document_id}` → `200` / `404`
+
+### `DELETE /api/v1/documents/{document_id}` → `200` / `404`
+
+```json
+{ "document_id": "...", "deleted": true,
+  "chunks_deleted": 12, "embeddings_deleted": 12,
+  "storage_object_removed": true }
+```
+
+Counts come from the database, not from an assumption (Phase 0 SEC-14, where
+a capped query reported success while silently missing rows).
+`storage_object_removed: false` means the row is gone but the blob was not
+removed — reported truthfully rather than smoothed over.
+
+**There is no bulk or whole-collection delete endpoint**, and no request shape
+that can be made to mean "everything". Phase 0 SEC-05 found a `/delete` route
+that destroyed an entire collection when a filename was omitted. A test asserts
+that `DELETE /api/v1/documents` does not exist.
+
+---
+
+## Not implemented in Phase 1
+
+No chat, query, search, retrieval or comparison endpoint exists. Ingestion is
+not yet triggered by the upload route — the pipeline exists and is tested, but
+is invoked directly, not as a background job. Both are Phase 2+.

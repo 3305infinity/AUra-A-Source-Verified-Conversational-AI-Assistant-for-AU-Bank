@@ -1,0 +1,76 @@
+# =============================================================================
+# AUra local development stack.
+#
+# Provides PostgreSQL with pgvector only. The API is run on the host
+# (`make run`) so that reloads are fast and the venv stays inspectable.
+#
+# Port 5433 is used deliberately, not 5432, so this cannot collide with — or be
+# mistaken for — any PostgreSQL already running on the developer's machine.
+# =============================================================================
+
+services:
+  postgres:
+    # pgvector/pgvector ships the extension prebuilt against PG 16.
+    image: pgvector/pgvector:pg16
+    container_name: aura-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aura
+      # Local development credential only. This database is bound to localhost
+      # and holds synthetic data. Never reuse this value anywhere else.
+      POSTGRES_PASSWORD: aura_local_dev_password
+      POSTGRES_DB: aura
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      # host:container — host 5433 avoids clashing with a local PG on 5432.
+      - "5433:5432"
+    volumes:
+      - aura_pgdata:/var/lib/postgresql/data
+      # Creates the separate aura_test database and enables pgvector in both.
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      # `pg_isready` alone returns true before initdb scripts finish, which makes
+      # CI flaky. Querying a real table-independent value is a stricter gate.
+      test: ["CMD-SHELL", "psql -U aura -d aura -c 'SELECT 1' || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    # Celery broker and result backend (Phase 2).
+    image: redis:7.4-alpine
+    container_name: aura-redis
+    restart: unless-stopped
+    ports:
+      # host 6380, for the same reason Postgres uses 5433: 6379 is very often
+      # already taken by another project's Redis on a developer machine.
+      - "6380:6379"
+    command:
+      # Jobs are durable in PostgreSQL, so the broker does not need to survive
+      # a restart — but AOF costs little and avoids re-dispatching work by hand
+      # after a laptop reboot.
+      - redis-server
+      - --appendonly
+      - "yes"
+      # Bound the memory a runaway queue can consume. `noeviction` makes a full
+      # broker reject new messages loudly; an eviction policy would silently
+      # drop queued jobs instead.
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - aura_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  aura_pgdata:
+    driver: local
+  aura_redisdata:
+    driver: local
