@@ -327,8 +327,108 @@ diagnosed as one.
 
 ---
 
+## Answers
+
+### `POST /api/v1/answers` → `200`
+
+Answers a banking question using only retrieved, approved, active-version
+evidence. Runs retrieval server-side and verifies every claim against its cited
+passages. Design notes in [answers.md](answers.md).
+
+```json
+{"question": "What is the annual fee and when is it waived?", "top_k": 5}
+```
+
+| Field | Bounds | Default |
+|---|---|---|
+| `question` | 1–512 chars, required | — |
+| `language` | `en` \| `hi` \| `hi-latn` | detected from the question |
+| `top_k` | 1–20 | `AURA_RETRIEVAL_TOP_K` |
+| `include_evidence` | boolean | `false` |
+
+**There is no `owner_id` and no `evidence` field.** The tenant is the
+authenticated caller and the evidence comes from running retrieval
+server-side. Under `extra="forbid"` either is a `422`, not a silently ignored
+field — accepting client-supplied evidence would bypass every filter that
+makes it trustworthy.
+
+```json
+{
+  "question": "What is the annual fee and when is it waived?",
+  "answer": {
+    "state": "partial",
+    "text": "The annual fee on the Classic debit card is 199 rupees. The retrieved documents did not establish the waiver conditions; this has not been inferred.",
+    "claims": [
+      {
+        "text": "The annual fee on the Classic debit card is 199 rupees.",
+        "citations": [
+          {
+            "chunk_id": "...", "document_id": "...",
+            "document_title": "Testbank Card Terms (synthetic)",
+            "document_version": 1,
+            "source_id": "...", "source_version_id": "...",
+            "source_url": "https://testbank.invalid/card-terms",
+            "section_title": "Annual Fees", "page_number": null,
+            "effective_date": null,
+            "retrieved_at": "2026-12-17T09:00:00Z",
+            "missing_fields": ["effective_date"]
+          }
+        ],
+        "aspect": null, "verbatim": true, "facts": ["199 rupees"]
+      }
+    ],
+    "language": "en",
+    "provider": "extractive",
+    "model_name": null,
+    "conflicts": [],
+    "unanswered_aspects": ["the waiver conditions"],
+    "limitations": ["Evidence sufficiency thresholds are uncalibrated ..."],
+    "rejected_claim_count": 0
+  },
+  "retrieval_assessment": { "...": "as returned by /retrieval/search" },
+  "evidence": null
+}
+```
+
+#### Answer states
+
+| `state` | Meaning |
+|---|---|
+| `answered` | Every requested aspect is supported by evidence. |
+| `partial` | Some aspects supported; `unanswered_aspects` names the rest. |
+| `insufficient_evidence` | Nothing could be supported. Not a negative answer. |
+| `conflicting_evidence` | Approved sources disagree; `conflicts` carries both. |
+| `out_of_scope` | Account-specific, or outside banking information. |
+| `generation_failed` | Provider timed out, was unavailable, or returned something unusable. |
+
+Every outcome is a `200`. The caller asked a question and this is the honest
+response to it; an HTTP error would say the request was malformed, which it
+was not.
+
+#### Notes a client must not ignore
+
+- **Each claim carries its own citations**, so a frontend can render a source
+  inline next to one statement rather than as a bibliography.
+- **`effective_date` is never inferred from `retrieved_at`.** A `null` means
+  the document does not state one, and `missing_fields` says so.
+- **`rejected_claim_count` > 0** means the provider proposed statements the
+  evidence did not support. They were discarded; the figures they contained are
+  deliberately not returned.
+- **`conflicts` are shown, never resolved.** A later effective date does not
+  win; `date_separated` reports that dates differ.
+- **`unanswered_aspects` is never filled in by inference.** A missing waiver
+  condition stays missing.
+
+`503` with code `provider_unavailable` when retrieval's embedding provider
+cannot be reached.
+
+---
+
 ## Not implemented
 
-No chat or comparison endpoint exists. `POST /api/v1/retrieval/search` is the
-evidence layer only — it performs no generation and holds no conversation
-state.
+No chat or comparison endpoint exists. `POST /api/v1/answers` is single-turn:
+it holds no conversation state and no session history.
+
+No hosted LLM provider is configured. `AURA_ANSWER_PROVIDER` defaults to
+`disabled`; the `extractive` provider quotes evidence verbatim rather than
+composing prose. See [answers.md](answers.md).

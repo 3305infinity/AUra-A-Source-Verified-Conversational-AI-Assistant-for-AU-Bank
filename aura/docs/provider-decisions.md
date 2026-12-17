@@ -283,6 +283,61 @@ not.
 
 ---
 
+## Answer generation (Request N)
+
+### Decision: no hosted LLM provider
+
+**Status: deliberately not integrated.** `AURA_ANSWER_PROVIDER` defaults to
+`disabled`; the working configuration is `extractive`.
+
+**Why.** Answer generation is the first component that would send *retrieved
+bank document content* to a third party. That is a data-exposure decision, not
+an implementation detail, and it needs four things none of which exist yet:
+
+1. A named provider, chosen on more than convenience.
+2. A data-processing position — what is retained, for how long, whether it is
+   used for training, and under which jurisdiction.
+3. An authorisation from whoever owns the relationship with AU Bank. The same
+   rule that paused crawling applies here: content the bank has not authorised
+   us to fetch is also content we must not forward.
+4. A documented fallback for when the provider is unreachable, so the system
+   degrades to a stated behaviour rather than an accidental one.
+
+Enumerating candidate vendors before those are settled would be choosing an
+answer to a question nobody has asked yet, so this document names none.
+
+**What exists instead.** The `extractive` provider answers by quoting the
+highest-scoring retrieved sentences verbatim, each citing its chunk. Its
+safety property is strong and structural: a provider that only reproduces
+source text **cannot fabricate a fee, a rate or a date**, because it has no
+mechanism for emitting a token that was not already in an approved, active,
+tenant-scoped document. Nothing leaves the machine.
+
+**What it costs.** Fluency. It will not combine two passages into a sentence,
+resolve a pronoun, or answer conversationally. A three-part question gets
+three quoted sentences. That is a real limitation and is listed as one.
+
+**What adding a provider requires.** The abstraction is complete — one class
+implementing `AnswerProvider.draft()`. The grounding gate applies to it with
+no further work, because a provider returns `DraftClaim`s and cannot construct
+a finished `Claim`. The full checklist is in `docs/answers.md`.
+
+### Decision: verification is provider-independent
+
+Every draft claim is checked against its cited evidence regardless of which
+provider produced it, including the extractive one that cannot fabricate. A
+check applied only to providers believed to need it is a check that stops
+running the day someone adds a provider.
+
+### Decision: injected instructions are stripped, not just ignored
+
+Found by a test. Numeric grounding stops a model inventing a figure; it does
+not stop an attacker planting the figure inside an instruction in the
+document, where it becomes genuine evidence. Instruction-shaped sentences are
+therefore removed before a provider sees the text. This is pattern matching
+and is evadable — the real control is source approval. Recorded in
+`docs/answers.md`.
+
 ## Summary of what is and is not claimed
 
 Stated explicitly so no reader has to infer it. Updated at the end of
@@ -310,6 +365,12 @@ Checkpoint E.
    pipeline, not transcription. Only item 1 above speaks to transcription.
 6. **Fake embeddings are semantically meaningless** — dimensionally correct
    only; the `fake` provider remains the default.
+7. **No LLM answer quality is claimed** — no hosted model is configured and
+   none was used in evaluation. The `extractive` provider quotes stored text,
+   so the synthetic answer metrics measure whether the verification gates
+   work, not how well a model answers. `docs/answers.md`.
+8. **Multilingual answer quality is unevaluated** — figures and citations are
+   tested across English, Hindi and Hinglish; fluency and naturalness are not.
 
 What AUra *does* claim is in `docs/architecture.md` under "Verified
 behaviour", and every item there corresponds to an executed test.

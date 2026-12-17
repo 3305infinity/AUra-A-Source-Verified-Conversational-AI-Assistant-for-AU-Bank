@@ -247,6 +247,41 @@ class Settings(BaseSettings):
     # as an answer.
     evidence_weak_dense_similarity: Annotated[float, Field(ge=-1.0, le=1.0)] = 0.50
 
+    # --- Answer generation (Request N) ----------------------------------------
+    # disabled | extractive | mock.
+    #
+    # `disabled` is the default: generation off, retrieval still works, and the
+    # response says so rather than composing anything.
+    #
+    # `extractive` answers by quoting the highest-scoring evidence sentences
+    # verbatim. It cannot fabricate a figure because it has no mechanism for
+    # emitting a token that is not already in an approved, active document.
+    #
+    # `mock` is a test fixture that can be scripted to fabricate on demand, and
+    # is refused in production below.
+    #
+    # There is deliberately no hosted-LLM provider: sending retrieved bank
+    # documents to a third party is a data-exposure decision that needs a named
+    # provider and a documented position. See docs/answers.md.
+    answer_provider: Literal["disabled", "extractive", "mock"] = "disabled"
+    # Bound on one request's question. Also bounds what reaches a provider.
+    answer_max_question_chars: Annotated[int, Field(ge=1, le=4096)] = 512
+    # Evidence passages handed to the provider. Bounds prompt size for a
+    # future LLM provider and inference cost for any provider.
+    answer_max_evidence: Annotated[int, Field(ge=1, le=50)] = 8
+    # Claims one answer may contain, after verification.
+    answer_max_claims: Annotated[int, Field(ge=1, le=20)] = 5
+    # Minimum shared terms between question and sentence for the extractive
+    # provider to consider it. UNCALIBRATED; see docs/answers.md.
+    answer_min_term_overlap: Annotated[int, Field(ge=1, le=10)] = 1
+    # Wall-clock ceiling for one generation call. Applies to every provider,
+    # so a future network-backed one cannot hold a request open indefinitely.
+    answer_timeout_seconds: Annotated[float, Field(gt=0.0, le=120.0)] = 30.0
+    # Attempts for a provider that fails transiently. 0 means no retry, which
+    # is correct for the local providers: they are deterministic, so a retry
+    # would reproduce the same failure at twice the cost.
+    answer_max_retries: Annotated[int, Field(ge=0, le=5)] = 0
+
     # ------------------------------------------------------------------ #
     # Validators
     # ------------------------------------------------------------------ #
@@ -345,6 +380,12 @@ class Settings(BaseSettings):
                 "job_queue='inline' runs extraction, transcription and "
                 "embedding inside the HTTP request; it is forbidden in "
                 "production (Phase 2 Step 2)"
+            )
+        if self.answer_provider == "mock":
+            problems.append(
+                "answer_provider='mock' is a test fixture that can be "
+                "scripted to fabricate banking figures; it must never be "
+                "enabled in production"
             )
 
         if problems:

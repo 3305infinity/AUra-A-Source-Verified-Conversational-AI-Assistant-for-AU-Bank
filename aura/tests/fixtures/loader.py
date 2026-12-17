@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +69,7 @@ async def load_synthetic_corpus(
     version_status: VersionStatus = VersionStatus.ACTIVE,
     approval_status: ApprovalStatus = ApprovalStatus.APPROVED,
     with_embeddings: bool = True,
+    effective_dates: dict[str, date] | None = None,
 ) -> LoadedCorpus:
     """Write the corpus for one tenant and return handles to it.
 
@@ -75,6 +77,11 @@ async def load_synthetic_corpus(
     non-retrievable state — a superseded version, an unapproved source, a
     document still processing — and assert it disappears. Asserting the filter
     works is only meaningful against content that would otherwise be found.
+
+    `effective_dates` maps a document key to the date its terms took effect.
+    Only set where a fixture needs one: a version with no effective date is
+    the normal case, and the citation layer must report that as unavailable
+    rather than substituting the fetch time.
     """
     owner = await UserRepository(session).get_or_create(issuer, subject)
     provider = get_embedding_provider(settings)
@@ -113,6 +120,7 @@ async def load_synthetic_corpus(
                 fetched_url=spec.source_url,
                 title=spec.title,
                 content_type="text/html",
+                effective_date=(effective_dates or {}).get(spec.key),
             )
             session.add(version)
             await session.flush()

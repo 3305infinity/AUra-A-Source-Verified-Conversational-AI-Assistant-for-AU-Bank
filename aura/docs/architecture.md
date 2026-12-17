@@ -60,10 +60,39 @@ experience are **not** in this phase.
 | `services/ingestion/` | Extract → chunk | Know about HTTP or auth |
 | `services/embeddings/` | Text → 1024-d vectors | Choose a provider implicitly |
 | `services/storage/` | Blob write/read/delete | Derive paths from user input |
+| `services/retrieval/` | Keyword + dense search, RRF, reranking, evidence | Generate prose, or trust an unfiltered chunk id |
+| `services/answers/` | Claim verification, conflicts, abstention, scope | Query chunks itself, or let a provider emit a finished claim |
 
 The dependency direction is strictly inward: routes depend on repositories and
 services; services do not import routes; `core/` imports nothing from `app/`
 except `core/`.
+
+### Retrieval and answer layering
+
+```
+POST /api/v1/answers
+  └─ AnswerService
+       ├─ scope check            (refuses before any retrieval)
+       ├─ RetrievalService       ← the ONLY retrieval pipeline
+       │    ├─ KeywordRetriever  (tsvector + ts_rank_cd)
+       │    ├─ DenseRetriever    (BGE-M3 + pgvector)
+       │    ├─ RRF fusion
+       │    └─ optional reranker
+       ├─ sanitise evidence      (strip injected instructions)
+       ├─ AnswerProvider.draft() (proposes DraftClaims only)
+       ├─ grounding              (every number must be in a cited chunk)
+       └─ conflicts → state
+```
+
+Two invariants hold this together:
+
+* **`services/answers/` never queries chunks.** It invokes
+  `RetrievalService`, so tenant, approval and active-version filtering happen
+  once, in SQL, with no second path in. A client cannot supply evidence;
+  attempting to is a 422.
+* **A provider cannot construct a `Claim`.** It returns `DraftClaim`s and the
+  service verifies them. That is what makes the safety properties hold for a
+  provider that has not been written yet.
 
 ---
 

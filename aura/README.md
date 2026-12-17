@@ -120,6 +120,7 @@ python scripts/download_model.py --whisper --whisper-model small
 | `POST` | `/api/v1/admin/sources/{id}/approval` | **Admin.** Approve or reject |
 | `POST` | `/api/v1/admin/sources/{id}/import` | **Admin.** Import an officially supplied file as a source version |
 | `POST` | `/api/v1/retrieval/search` | Hybrid search; citation-ready evidence and abstention metadata |
+| `POST` | `/api/v1/answers` | Grounded answer with claim-level citations, conflicts and abstention |
 
 A resource belonging to another tenant returns `404`, never `403` — existence
 must not leak.
@@ -182,6 +183,11 @@ model quality.
   citation-ready evidence and structured abstention. Tenant, approval and
   version filtering is applied in SQL before anything reaches a model.
   See [docs/retrieval.md](docs/retrieval.md).
+- Grounded answer generation: claim-level citations, numeric grounding
+  verification, conflict detection, partial answers, scope refusal and
+  injection sanitisation. Every claim is checked against its cited evidence
+  before it is returned, whatever the provider proposed.
+  See [docs/answers.md](docs/answers.md).
 
 ### Implemented but unverified
 
@@ -191,11 +197,19 @@ model quality.
 
 ### Not implemented
 
-- **Chat / LangGraph / frontend** — Phase 3. `POST /api/v1/retrieval/search`
-  is the evidence layer only: no generation, no conversation state.
+- **A hosted LLM provider** — the answer layer's provider abstraction is
+  complete and `extractive` (quotes evidence verbatim) is the working
+  configuration, but no vendor is wired in. Sending bank documents to a third
+  party is a data-exposure decision nobody has authorised; adding one is
+  implementing a single class. See [docs/answers.md](docs/answers.md).
+- **Conversational chat / LangGraph / frontend** — `POST /api/v1/answers` is
+  single-turn, with no session history.
 - **Cross-encoder reranking against the real model** — implemented, default
   disabled, weights not present on this machine. Ordering, tie-breaking and
   failure paths are tested with a stub; relevance quality is not claimed.
+- **Entailment checking of generated prose** — numeric grounding catches a
+  changed figure, not a correct figure attributed to the wrong product. A
+  blocker for adding a paraphrasing provider.
 - **Hosted ASR** — deliberately absent, not merely disabled.
 - **Section-level incremental updates** — change detection is whole-document;
   only chunk-level vector reuse exists.
@@ -245,6 +259,7 @@ multi-gigabyte model.
 | [docs/provider-decisions.md](docs/provider-decisions.md) | Why each provider was chosen, deferred or refused, and what has actually been run |
 | [docs/media-ingestion.md](docs/media-ingestion.md) | FFmpeg and Whisper setup, formats, limits, worker startup |
 | [docs/retrieval.md](docs/retrieval.md) | Hybrid pipeline, RRF, reranking, citations, abstention, synthetic evaluation |
+| [docs/answers.md](docs/answers.md) | Grounded generation, claim verification, conflicts, injection handling, provider decision |
 
 ## Layout
 

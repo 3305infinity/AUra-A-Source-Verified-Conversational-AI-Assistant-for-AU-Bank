@@ -1,0 +1,117 @@
+"""Breaking a multi-part question into the things it actually asks.
+
+"What is the annual fee, who is eligible, and when is it waived?" is three
+questions. Answering the first two and staying silent about the third is not a
+complete answer — it is a partial one, and the difference has to be visible to
+the caller or a reader will assume the silence means "nothing to say".
+
+So a question is decomposed into **aspects**, each matched by vocabulary, and
+after generation every requested aspect is either covered by a claim or listed
+as unestablished. That is what turns `PARTIAL` from a vague label into a
+specific statement of what is missing.
+
+The vocabulary is keyword-based and therefore imperfect: it will miss an
+aspect phrased unusually, and the result is an answer reported as complete
+when it addressed only part of the question. That failure mode is recorded as
+a limitation rather than hidden, and it is the reason `unanswered_aspects`
+is additive — an aspect is only ever *added* to the outstanding list by this
+module, never used to suppress a claim.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+__all__ = ["ASPECTS", "Aspect", "aspects_in", "covered_aspects"]
+
+
+@dataclass(frozen=True, slots=True)
+class Aspect:
+    key: str
+    #: Shown to a user in "could not be established" text, so it reads as
+    #: part of a sentence rather than as an identifier.
+    label: str
+    terms: tuple[str, ...]
+
+
+ASPECTS: tuple[Aspect, ...] = (
+    Aspect(
+        "fee",
+        "the fee or charge",
+        ("fee", "charge", "cost", "price", "shulk", "शुल्क", "चार्ज"),
+    ),
+    Aspect(
+        "waiver",
+        "the waiver conditions",
+        ("waiv", "waived", "exempt", "free of charge", "no charge", "छूट", "माफ"),
+    ),
+    Aspect(
+        "eligibility",
+        "the eligibility criteria",
+        (
+            "eligib",
+            "qualify",
+            "qualifies",
+            "who can",
+            "criteria",
+            "requirement",
+            "पात्रता",
+            "योग्यता",
+        ),
+    ),
+    Aspect(
+        "rate",
+        "the interest rate",
+        ("interest", "rate", "return", "yield", "ब्याज", "दर"),
+    ),
+    Aspect(
+        "tenure",
+        "the tenure or term",
+        ("tenure", "term", "duration", "maturity", "period", "अवधि", "समय"),
+    ),
+    Aspect(
+        "limit",
+        "the applicable limit",
+        ("limit", "maximum", "minimum", "cap", "सीमा", "अधिकतम", "न्यूनतम"),
+    ),
+    Aspect(
+        "penalty",
+        "the penalty or charges for default",
+        ("penalty", "penal", "fine", "default", "shortfall", "जुर्माना", "दंड"),
+    ),
+    Aspect(
+        "process",
+        "the process or steps involved",
+        ("how do i", "how to", "process", "procedure", "steps", "apply", "प्रक्रिया", "कैसे"),
+    ),
+    Aspect(
+        "timing",
+        "the applicable dates or timings",
+        ("when", "date", "timing", "hours", "effective", "कब", "तारीख", "समय"),
+    ),
+    Aspect(
+        "document",
+        "the documents required",
+        ("document", "proof", "kyc", "papers", "दस्तावेज"),
+    ),
+)
+
+
+def aspects_in(question: str) -> tuple[Aspect, ...]:
+    """Which aspects a question asks about.
+
+    A question matching nothing returns empty, which the caller treats as "one
+    undifferentiated question" rather than as "asks about nothing".
+    """
+    if not question:
+        return ()
+    lowered = question.lower()
+    return tuple(aspect for aspect in ASPECTS if any(term in lowered for term in aspect.terms))
+
+
+def covered_aspects(texts: list[str]) -> frozenset[str]:
+    """Which aspects the generated claims actually speak to."""
+    joined = " ".join(texts).lower()
+    return frozenset(
+        aspect.key for aspect in ASPECTS if any(term in joined for term in aspect.terms)
+    )

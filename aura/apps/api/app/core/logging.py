@@ -80,6 +80,16 @@ SENSITIVE_KEYS: frozenset[str] = frozenset(
         "query_text",
         "transcript",
         "prompt",
+        # Answer generation. A generated answer quotes document content and a
+        # question is user text that may name a person or an account, so
+        # neither belongs in a log even when it looks harmless.
+        "question",
+        "answer",
+        "answer_text",
+        "claim",
+        "claim_text",
+        "completion",
+        "evidence",
     }
 )
 
