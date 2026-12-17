@@ -119,6 +119,7 @@ python scripts/download_model.py --whisper --whisper-model small
 | `GET` | `/api/v1/admin/sources` | **Admin.** Cross-tenant review queue |
 | `POST` | `/api/v1/admin/sources/{id}/approval` | **Admin.** Approve or reject |
 | `POST` | `/api/v1/admin/sources/{id}/import` | **Admin.** Import an officially supplied file as a source version |
+| `POST` | `/api/v1/retrieval/search` | Hybrid search; citation-ready evidence and abstention metadata |
 
 A resource belonging to another tenant returns `404`, never `403` — existence
 must not leak.
@@ -157,6 +158,7 @@ Executed against the actual model, not a stub.
 | Local Whisper transcription | CPU, `tiny`, English, across WAV/MP3/M4A/FLAC/OGG and MP4/MOV/MKV/WebM. `tests/integration/test_whisper_real.py` |
 | BGE-M3 embeddings | Pinned revision verified on load, 1024-dim, L2 norm 1.000000, cross-lingual retrieval through pgvector. `tests/integration/test_bge_m3_real.py` |
 | Timestamps surviving chunking | `tests/integration/test_media_pipeline.py` |
+| Hybrid retrieval, semantic cases | Paraphrase recall, and an English query reaching a Hindi passage with `keyword_rank is None` — proving the recall came entirely from the dense half. `tests/integration/test_retrieval_hybrid.py -m real_embeddings` |
 
 ### Implemented and tested, with mocked providers
 
@@ -175,6 +177,11 @@ model quality.
 - Clerk JWT verification against JWKS, with caching and rotation
 - Tenant isolation at the query layer and via composite foreign keys
 - Structured logging with PII redaction
+- Hybrid retrieval: PostgreSQL full-text search over a generated `tsvector`,
+  pgvector dense search, Reciprocal Rank Fusion, cross-encoder reranking,
+  citation-ready evidence and structured abstention. Tenant, approval and
+  version filtering is applied in SQL before anything reaches a model.
+  See [docs/retrieval.md](docs/retrieval.md).
 
 ### Implemented but unverified
 
@@ -184,8 +191,11 @@ model quality.
 
 ### Not implemented
 
-- **Retrieval** — no endpoint, no ANN index, no quality measurement. Phase 3.
-- **Chat / LangGraph / frontend** — Phase 3.
+- **Chat / LangGraph / frontend** — Phase 3. `POST /api/v1/retrieval/search`
+  is the evidence layer only: no generation, no conversation state.
+- **Cross-encoder reranking against the real model** — implemented, default
+  disabled, weights not present on this machine. Ordering, tie-breaking and
+  failure paths are tested with a stub; relevance quality is not claimed.
 - **Hosted ASR** — deliberately absent, not merely disabled.
 - **Section-level incremental updates** — change detection is whole-document;
   only chunk-level vector reuse exists.
@@ -208,9 +218,12 @@ model quality.
 ## Current test state
 
 ```
-pytest -m "not redis"          586 passed, 2 skipped, 6 deselected
+pytest -m "not redis"          784 passed, 2 skipped, 6 deselected
+pytest -m redis                  6 passed, 786 deselected
 ruff check apps/api/app tests scripts    All checks passed!
-mypy apps/api/app                        Success: no issues found in 84 source files
+ruff format --check                      152 files already formatted
+mypy apps/api/app                        Success: no issues found in 99 source files
+alembic check                            No new upgrade operations detected.
 ```
 
 Both skips name their own reason and are guards for the *absence* of an
@@ -231,6 +244,7 @@ multi-gigabyte model.
 | [docs/ingestion-contract.md](docs/ingestion-contract.md) | Extraction, chunking, status semantics |
 | [docs/provider-decisions.md](docs/provider-decisions.md) | Why each provider was chosen, deferred or refused, and what has actually been run |
 | [docs/media-ingestion.md](docs/media-ingestion.md) | FFmpeg and Whisper setup, formats, limits, worker startup |
+| [docs/retrieval.md](docs/retrieval.md) | Hybrid pipeline, RRF, reranking, citations, abstention, synthetic evaluation |
 
 ## Layout
 

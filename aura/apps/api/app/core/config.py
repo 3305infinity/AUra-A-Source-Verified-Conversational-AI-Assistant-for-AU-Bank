@@ -189,6 +189,64 @@ class Settings(BaseSettings):
     web_render_provider: Literal["disabled", "playwright"] = "disabled"
     web_render_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 30.0
 
+    # --- Retrieval (Phase 3) --------------------------------------------------
+    # Text-search configuration baked into `chunks.search_vector`. Changing it
+    # requires a migration, not a restart: the stored tsvectors must be
+    # rebuilt for a new value to mean anything. Declared here so application
+    # queries build their tsquery with the same configuration the column was
+    # written with — a mismatch silently returns nothing.
+    retrieval_fts_config: str = "english"
+    # How many candidates each retriever contributes before fusion. Wider than
+    # the final count on purpose: fusion can only rank what it is given, and a
+    # chunk that neither retriever surfaced is unrecoverable downstream.
+    retrieval_keyword_candidates: Annotated[int, Field(ge=1, le=500)] = 50
+    retrieval_dense_candidates: Annotated[int, Field(ge=1, le=500)] = 50
+    # RRF's k. Larger values flatten the contribution of rank position, so a
+    # result ranked 1st by one retriever counts less decisively. 60 is the
+    # value from the original Cormack et al. paper and a reasonable default;
+    # it has not been tuned against an AU Bank corpus, because there is none.
+    retrieval_rrf_k: Annotated[int, Field(ge=1, le=1000)] = 60
+    # How many fused candidates are handed to the reranker. Reranking is the
+    # expensive stage — a cross-encoder scores every (query, chunk) pair — so
+    # this bounds latency directly.
+    retrieval_rerank_candidates: Annotated[int, Field(ge=1, le=200)] = 20
+    # How many results the caller actually gets.
+    retrieval_top_k: Annotated[int, Field(ge=1, le=100)] = 10
+    retrieval_max_query_chars: Annotated[int, Field(ge=1, le=4096)] = 512
+
+    # --- Reranking (Phase 3) --------------------------------------------------
+    # `disabled` is the default because the weights are a separate ~2.2 GB
+    # download that is not present on a fresh machine. An absent model must
+    # never silently degrade into "RRF scores relabelled as reranker scores";
+    # with `disabled`, results carry no reranker score at all and say so.
+    reranker_provider: Literal["disabled", "cross_encoder"] = "disabled"
+    reranker_model_name: str = "BAAI/bge-reranker-v2-m3"
+    # Pin for the same reason embeddings are pinned: scores from different
+    # revisions are not comparable across a re-index.
+    reranker_model_revision: str | None = None
+    reranker_device: Literal["cpu", "cuda"] = "cpu"
+    reranker_batch_size: Annotated[int, Field(ge=1, le=128)] = 8
+    reranker_max_length: Annotated[int, Field(ge=64, le=8192)] = 512
+    # Never download inside the API or a worker. Fetch deliberately with
+    # `python scripts/download_model.py --reranker`.
+    reranker_allow_download: bool = False
+
+    # --- Evidence sufficiency (Phase 3) ---------------------------------------
+    # UNCALIBRATED. These are structural defaults, not measured thresholds:
+    # no authorised AU Bank corpus exists to calibrate them against, and a
+    # number tuned on synthetic fixtures would be a number tuned on nothing.
+    # They are deliberately permissive so that abstention is driven by the
+    # absence of evidence rather than by an invented cut-off. See
+    # docs/retrieval.md before changing them.
+    evidence_min_results: Annotated[int, Field(ge=0, le=100)] = 1
+    # Minimum fused score for a result to count as evidence at all.
+    evidence_min_rrf_score: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+    # Minimum cosine similarity for a dense hit to count as strong evidence.
+    evidence_min_dense_similarity: Annotated[float, Field(ge=-1.0, le=1.0)] = 0.35
+    # Below this, evidence exists but is reported as weak rather than treated
+    # as an answer.
+    evidence_weak_dense_similarity: Annotated[float, Field(ge=-1.0, le=1.0)] = 0.50
+
     # ------------------------------------------------------------------ #
     # Validators
     # ------------------------------------------------------------------ #

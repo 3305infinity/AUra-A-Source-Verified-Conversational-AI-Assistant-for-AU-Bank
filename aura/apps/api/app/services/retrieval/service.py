@@ -1,0 +1,352 @@
+"""The hybrid retrieval pipeline.
+
+    query
+      ├─ keyword  (PostgreSQL ts_rank_cd)  ─┐
+      └─ dense    (BGE-M3 + pgvector)      ─┴─ RRF ─ rerank ─ hydrate ─ assess
+
+Ordering is not arbitrary:
+
+* **Embed once, then query sequentially.** The expensive part of dense
+  retrieval is model inference, and that happens before either SQL query. The
+  two queries that follow are cheap and indexed, and they share one
+  `AsyncSession`, which is not safe for concurrent use — see `retrieve`.
+* **Fusion before reranking.** The cross-encoder is the expensive stage; it
+  should see a short, already-good list.
+* **Reranking strictly after tenant filtering.** Every passage handed to the
+  model has already passed `visible_chunk_predicate` in SQL. There is no path
+  by which another tenant's text reaches a model, let alone a response.
+* **Hydration after reranking.** Chunk text and provenance are fetched for
+  the final shortlist only. Fetching them for all 100 fusion candidates would
+  pull a great deal of text that is about to be discarded.
+* **Assessment last.** Sufficiency is judged on what the caller would actually
+  receive, not on the wider candidate pool.
+
+A keyword failure and a dense failure are not symmetrical. If the embedding
+provider is down, dense retrieval raises and the whole call fails rather than
+quietly returning keyword-only results — a silent halving of retrieval quality
+looks like a bad corpus, and would be diagnosed as one. Degraded operation
+must be a decision, not an accident.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import and_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.core.logging import get_logger
+from app.db.models import Chunk, Document, Source, SourceVersion
+from app.services.embeddings.factory import get_embedding_provider
+from app.services.retrieval.base import RetrievalError, RetrievalMethod
+from app.services.retrieval.dense import DenseRetriever
+from app.services.retrieval.evidence import (
+    AbstentionReason,
+    Evidence,
+    EvidenceAssessment,
+    EvidenceStrength,
+    SufficiencyThresholds,
+    assess_evidence,
+)
+from app.services.retrieval.fusion import FusedCandidate, reciprocal_rank_fusion
+from app.services.retrieval.keyword import KeywordRetriever
+from app.services.retrieval.rerank.base import Reranker, RerankError, RerankOutcome
+from app.services.retrieval.rerank.factory import get_reranker
+
+logger = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalRequest:
+    query: str
+    top_k: int | None = None
+    keyword_candidates: int | None = None
+    dense_candidates: int | None = None
+    rerank_candidates: int | None = None
+    rrf_k: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RetrievalResponse:
+    query: str
+    evidence: tuple[Evidence, ...]
+    assessment: EvidenceAssessment
+    reranking: RerankOutcome
+    keyword_count: int
+    dense_count: int
+    fused_count: int
+
+
+class RetrievalService:
+    """Runs the full pipeline for one tenant."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        settings: Settings,
+        *,
+        reranker: Reranker | None = None,
+    ) -> None:
+        self._session = session
+        self._settings = settings
+        self._keyword = KeywordRetriever(session, fts_config=settings.retrieval_fts_config)
+        self._dense = DenseRetriever(session, get_embedding_provider(settings))
+        self._reranker = reranker if reranker is not None else get_reranker(settings)
+
+    @property
+    def thresholds(self) -> SufficiencyThresholds:
+        return SufficiencyThresholds(
+            min_results=self._settings.evidence_min_results,
+            min_rrf_score=self._settings.evidence_min_rrf_score,
+            min_dense_similarity=self._settings.evidence_min_dense_similarity,
+            weak_dense_similarity=self._settings.evidence_weak_dense_similarity,
+        )
+
+    async def retrieve(self, request: RetrievalRequest, owner_id: uuid.UUID) -> RetrievalResponse:
+        settings = self._settings
+        query = request.query.strip()[: settings.retrieval_max_query_chars]
+
+        top_k = request.top_k or settings.retrieval_top_k
+        keyword_limit = request.keyword_candidates or settings.retrieval_keyword_candidates
+        dense_limit = request.dense_candidates or settings.retrieval_dense_candidates
+        rerank_limit = request.rerank_candidates or settings.retrieval_rerank_candidates
+        rrf_k = request.rrf_k or settings.retrieval_rrf_k
+
+        if not query:
+            return RetrievalResponse(
+                query=request.query,
+                evidence=(),
+                assessment=assess_evidence([], self.thresholds, query_was_empty=True),
+                reranking=RerankOutcome(
+                    items=(),
+                    applied=False,
+                    provider=self._reranker.name,
+                    reason="No query to rerank.",
+                ),
+                keyword_count=0,
+                dense_count=0,
+                fused_count=0,
+            )
+
+        # Embed first, then query. The two searches are NOT run concurrently:
+        # they share one `AsyncSession`, and a session is not safe for
+        # concurrent use — `asyncio.gather` over both raises "this session is
+        # provisioning a new connection". Running them in parallel would need
+        # a second session and therefore a second connection per request,
+        # which is a real cost for a small gain, because the expensive step is
+        # model inference and that is already done by this point. The two SQL
+        # round-trips that remain are cheap and indexed.
+        query_embedding = await self._dense.embed(query)
+        keyword_results = await self._keyword.search(query, owner_id, limit=keyword_limit)
+        dense_results = await self._dense.search_with_embedding(
+            query_embedding, owner_id, limit=dense_limit
+        )
+
+        fused = reciprocal_rank_fusion(keyword_results, dense_results, k=rrf_k)
+        shortlist = fused[: max(rerank_limit, top_k)]
+
+        if not shortlist:
+            return RetrievalResponse(
+                query=query,
+                evidence=(),
+                assessment=assess_evidence([], self.thresholds),
+                reranking=RerankOutcome(
+                    items=(),
+                    applied=False,
+                    provider=self._reranker.name,
+                    reason="Nothing was retrieved to rerank.",
+                ),
+                keyword_count=len(keyword_results),
+                dense_count=len(dense_results),
+                fused_count=0,
+            )
+
+        # Hydrate before reranking: the model needs the passage text. Only the
+        # shortlist is fetched, never the full candidate pool.
+        rows = await self._hydrate(shortlist, owner_id)
+
+        reranking = await self._maybe_rerank(query, shortlist, rows, limit=top_k)
+
+        ordered = self._final_order(shortlist, reranking, top_k)
+        evidence = tuple(
+            self._to_evidence(candidate, rows[candidate.chunk_id], reranking)
+            for candidate in ordered
+            if candidate.chunk_id in rows
+        )
+
+        assessment = assess_evidence(list(evidence), self.thresholds)
+
+        logger.info(
+            "retrieval_completed",
+            keyword=len(keyword_results),
+            dense=len(dense_results),
+            fused=len(fused),
+            returned=len(evidence),
+            reranked=reranking.applied,
+            strength=assessment.strength.value,
+            abstain=assessment.should_abstain,
+        )
+        return RetrievalResponse(
+            query=query,
+            evidence=evidence,
+            assessment=assessment,
+            reranking=reranking,
+            keyword_count=len(keyword_results),
+            dense_count=len(dense_results),
+            fused_count=len(fused),
+        )
+
+    # ------------------------------------------------------------------ #
+    # Stages
+    # ------------------------------------------------------------------ #
+
+    async def _hydrate(
+        self, candidates: list[FusedCandidate], owner_id: uuid.UUID
+    ) -> dict[uuid.UUID, Any]:
+        """Fetch chunk text and provenance for a shortlist.
+
+        The tenant filter is repeated here even though every id came from a
+        tenant-filtered query. It costs nothing and means this method is safe
+        in isolation: a future caller that passes ids from somewhere less
+        careful still cannot read across tenants.
+        """
+        chunk_ids = [c.chunk_id for c in candidates]
+        statement = (
+            select(
+                Chunk.id,
+                Chunk.content,
+                Chunk.section_title,
+                Chunk.page_number,
+                Chunk.language,
+                Chunk.extraction_method,
+                Chunk.start_time_seconds,
+                Chunk.end_time_seconds,
+                Chunk.owner_id,
+                Document.id.label("document_id"),
+                Document.title.label("document_title"),
+                Document.version.label("document_version"),
+                Document.source_id,
+                Document.source_version_id,
+                SourceVersion.effective_date,
+                SourceVersion.fetched_at,
+                SourceVersion.fetched_url,
+                SourceVersion.title.label("version_title"),
+                Source.canonical_url,
+            )
+            .join(
+                Document,
+                and_(Chunk.document_id == Document.id, Chunk.owner_id == Document.owner_id),
+            )
+            .outerjoin(
+                SourceVersion,
+                and_(
+                    Document.source_version_id == SourceVersion.id,
+                    Document.owner_id == SourceVersion.owner_id,
+                ),
+            )
+            .outerjoin(
+                Source,
+                and_(Document.source_id == Source.id, Document.owner_id == Source.owner_id),
+            )
+            .where(Chunk.id.in_(chunk_ids), Chunk.owner_id == owner_id)
+        )
+        rows = (await self._session.execute(statement)).all()
+        return {row.id: row for row in rows}
+
+    async def _maybe_rerank(
+        self,
+        query: str,
+        shortlist: list[FusedCandidate],
+        rows: dict[uuid.UUID, Any],
+        *,
+        limit: int,
+    ) -> RerankOutcome:
+        """Rerank, or report honestly why it did not happen.
+
+        A reranker failure does not fail the request. Retrieval already
+        produced a usable fused ranking, and losing the whole answer because
+        an optional refinement was unavailable would be a worse outcome than
+        returning the fused order and saying so.
+        """
+        passages = [(c.chunk_id, rows[c.chunk_id].content) for c in shortlist if c.chunk_id in rows]
+        try:
+            return await self._reranker.rerank(query, passages, limit=limit)
+        except RerankError as exc:
+            logger.warning("rerank_unavailable", error_type=type(exc).__name__)
+            return RerankOutcome(
+                items=(),
+                applied=False,
+                provider=self._reranker.name,
+                reason=f"Reranking was unavailable: {exc}",
+            )
+
+    @staticmethod
+    def _final_order(
+        shortlist: list[FusedCandidate], reranking: RerankOutcome, top_k: int
+    ) -> list[FusedCandidate]:
+        """Reranked order when reranking ran, fused order otherwise."""
+        if not reranking.applied:
+            return shortlist[:top_k]
+
+        by_id = {c.chunk_id: c for c in shortlist}
+        ordered = [by_id[item.chunk_id] for item in reranking.items if item.chunk_id in by_id]
+        # Anything the reranker did not return keeps its fused position behind
+        # what it did, so a truncating reranker cannot drop results silently.
+        seen = {item.chunk_id for item in reranking.items}
+        ordered.extend(c for c in shortlist if c.chunk_id not in seen)
+        return ordered[:top_k]
+
+    def _to_evidence(
+        self, candidate: FusedCandidate, row: Any, reranking: RerankOutcome
+    ) -> Evidence:
+        rerank_by_id = {item.chunk_id: item for item in reranking.items}
+        scored = rerank_by_id.get(candidate.chunk_id)
+
+        # Prefer the version's fetched URL — it records where this exact
+        # version actually came from — and fall back to the source's canonical
+        # URL. Never construct one.
+        source_url = getattr(row, "fetched_url", None) or getattr(row, "canonical_url", None)
+        title = getattr(row, "document_title", None) or getattr(row, "version_title", None)
+
+        return Evidence(
+            chunk_id=candidate.chunk_id,
+            document_id=row.document_id,
+            owner_id=row.owner_id,
+            content=row.content,
+            document_version=getattr(row, "document_version", None),
+            source_id=getattr(row, "source_id", None),
+            source_version_id=getattr(row, "source_version_id", None),
+            source_url=source_url,
+            document_title=title,
+            section_title=getattr(row, "section_title", None),
+            page_number=getattr(row, "page_number", None),
+            effective_date=getattr(row, "effective_date", None),
+            retrieved_at=getattr(row, "fetched_at", None),
+            language=getattr(row, "language", None),
+            extraction_method=getattr(row, "extraction_method", None),
+            start_time_seconds=getattr(row, "start_time_seconds", None),
+            end_time_seconds=getattr(row, "end_time_seconds", None),
+            keyword_rank=candidate.keyword_rank,
+            keyword_score=candidate.keyword_score,
+            dense_rank=candidate.dense_rank,
+            dense_score=candidate.dense_score,
+            rrf_score=candidate.rrf_score,
+            reranker_score=scored.score if scored else None,
+            reranker_rank=scored.rank if scored else None,
+            retrieved_by=candidate.methods,
+            untrusted=True,
+        )
+
+
+__all__ = [
+    "AbstentionReason",
+    "EvidenceStrength",
+    "RetrievalError",
+    "RetrievalMethod",
+    "RetrievalRequest",
+    "RetrievalResponse",
+    "RetrievalService",
+]

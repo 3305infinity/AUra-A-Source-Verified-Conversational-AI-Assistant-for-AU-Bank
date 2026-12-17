@@ -166,6 +166,63 @@ def test_settings(tmp_path: Path):  # type: ignore[no-untyped-def]
     )
 
 
+#: Pinned BGE-M3 revision. Must match `.env.example` and the Phase 1 pin.
+BGE_M3_MODEL = "BAAI/bge-m3"
+BGE_M3_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
+
+
+def bge_m3_weights_available() -> tuple[bool, str]:
+    """Whether the pinned BGE-M3 revision can be loaded right now.
+
+    Returns the reason as well, so a skip message names the remedy instead of
+    leaving a reader to guess why a semantic test did not run. A test that
+    needs the real model must skip when it is absent — never pass against the
+    fake provider, which would report hash similarity as retrieval quality.
+    """
+    try:
+        import sentence_transformers  # noqa: F401
+    except ImportError:
+        return (
+            False,
+            "sentence-transformers is not installed (pip install -e '.[embeddings-local]')",
+        )
+
+    try:
+        from huggingface_hub import try_to_load_from_cache
+    except ImportError:  # pragma: no cover
+        return False, "huggingface_hub is not installed"
+
+    cached = try_to_load_from_cache(
+        repo_id=BGE_M3_MODEL, filename="config.json", revision=BGE_M3_REVISION
+    )
+    if not isinstance(cached, str):
+        return False, (
+            f"{BGE_M3_MODEL}@{BGE_M3_REVISION[:8]} is not in the local HF cache. "
+            "Run `python scripts/download_model.py` (~2.2 GB). Semantic "
+            "retrieval is NOT verified without it."
+        )
+    return True, ""
+
+
+@pytest.fixture
+def real_embedding_settings(test_settings):  # type: ignore[no-untyped-def]
+    """Test settings that use the real pinned BGE-M3 model.
+
+    Only meaningful for tests marked `real_embeddings`; everything else should
+    use `test_settings` and make no claim about semantics.
+    """
+    return test_settings.model_copy(
+        update={
+            "embedding_provider": "bge_m3",
+            "embedding_model_name": BGE_M3_MODEL,
+            "embedding_model_revision": BGE_M3_REVISION,
+            "embedding_device": "cpu",
+            "embedding_batch_size": 4,
+            "embedding_allow_download": False,
+        }
+    )
+
+
 def _test_db_url() -> str:
     return os.getenv(
         "AURA_TEST_DATABASE_URL",

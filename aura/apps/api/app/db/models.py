@@ -47,6 +47,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -62,7 +63,7 @@ from sqlalchemy import (
 from sqlalchemy import (
     Enum as SAEnum,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -439,6 +440,11 @@ class Chunk(Base):
         # chunk from the previous version with identical content, so its vector
         # can be carried forward instead of re-embedded.
         Index("ix_chunks_owner_content_hash", "owner_id", "content_hash"),
+        # Retrieval (0003). Tenant first: every query filters by owner before
+        # it ranks, so this keeps a multi-tenant table from scanning another
+        # tenant's rows only to discard them.
+        Index("ix_chunks_owner_document", "owner_id", "document_id"),
+        Index("ix_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -471,6 +477,25 @@ class Chunk(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    # Full-text index of `section_title` (weight A) and `content` (weight B).
+    # PostgreSQL computes it — see migration 0003. Mapped read-only so nothing
+    # in the application can write it and no INSERT tries to supply it;
+    # `deferred` so ordinary queries never drag a large tsvector into memory
+    # for rows they are only going to read `content` from.
+    search_vector: Mapped[str | None] = mapped_column(
+        TSVECTOR,
+        # Must stay identical to migration 0003. Stated here too so the model
+        # is self-describing and `create_all` would build the same column
+        # rather than a plain, never-populated one.
+        Computed(
+            "setweight(to_tsvector('english'::regconfig, coalesce(section_title, '')), 'A') "
+            "|| setweight(to_tsvector('english'::regconfig, content), 'B')",
+            persisted=True,
+        ),
+        nullable=True,
+        deferred=True,
     )
 
     document: Mapped[Document] = relationship(back_populates="chunks")
@@ -513,6 +538,17 @@ class Embedding(Base):
         CheckConstraint("length(model_name) > 0", name="ck_embeddings_model_not_empty"),
         Index("ix_embeddings_owner_id", "owner_id"),
         Index("ix_embeddings_chunk_id", "chunk_id"),
+        # Approximate nearest-neighbour index for dense retrieval. The
+        # operator class must match the distance the query uses:
+        # `DenseRetriever` uses cosine, so an index built with
+        # `vector_l2_ops` would exist, look healthy, and never be chosen —
+        # the query would silently fall back to a sequential scan.
+        Index(
+            "ix_embeddings_vector_hnsw",
+            "vector",
+            postgresql_using="hnsw",
+            postgresql_ops={"vector": "vector_cosine_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()

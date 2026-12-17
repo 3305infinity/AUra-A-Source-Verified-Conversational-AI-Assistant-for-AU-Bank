@@ -74,6 +74,70 @@ def download_whisper(model: str, verify: bool) -> int:
     return 0
 
 
+def download_reranker(model: str, revision: str | None, verify: bool) -> int:
+    """Fetch the cross-encoder reranker into the local cache.
+
+    Same contract as the embedding download: `AURA_RERANKER_ALLOW_DOWNLOAD`
+    defaults to false and `CrossEncoderReranker` sets `HF_HUB_OFFLINE` before
+    constructing the model, so the weights can only arrive through this script.
+    The reranker is optional — retrieval works without it, reporting
+    `reranking.applied: false` — so a missing model is a configuration state,
+    not a fault.
+    """
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError:
+        print(
+            "huggingface_hub is not installed. Install the embeddings extra:\n"
+            "    pip install -e '.[embeddings-local]'",
+            file=sys.stderr,
+        )
+        return 2
+
+    print(f"Downloading reranker {model} @ {revision or 'main'}")
+    print("This is roughly 2.3 GB and will take several minutes.")
+    try:
+        path = snapshot_download(repo_id=model, revision=revision)
+    except Exception as exc:
+        print(f"Download failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Cached at: {path}")
+
+    if verify:
+        import asyncio
+        import uuid
+
+        from app.services.retrieval.rerank.cross_encoder import CrossEncoderReranker
+
+        reranker = CrossEncoderReranker(
+            model_name=model,
+            model_revision=revision,
+            device=get_settings().reranker_device,
+            # Already cached by this point; no further network access.
+            allow_download=False,
+        )
+        # Two passages where the ordering is not in doubt, so a wrong result
+        # means the model is broken rather than the test being subtle.
+        passages = [
+            (uuid.uuid4(), "The annual card fee is 199 rupees."),
+            (uuid.uuid4(), "Branches open at half past nine in the morning."),
+        ]
+        outcome = asyncio.run(reranker.rerank("What is the annual card fee?", passages))
+        if not outcome.applied or not outcome.items:
+            print("Reranker loaded but produced no scores.", file=sys.stderr)
+            return 1
+        print(f"Loaded OK. scored={len(outcome.items)} top_score={outcome.items[0].score:.4f}")
+        if outcome.items[0].chunk_id != passages[0][0]:
+            print(
+                "WARNING: the fee passage did not rank first. The model loads, "
+                "but check the revision.",
+                file=sys.stderr,
+            )
+            return 1
+
+    return 0
+
+
 def main() -> int:
     settings = get_settings()
 
@@ -97,10 +161,28 @@ def main() -> int:
         default=settings.asr_local_model,
         help="Whisper model size: tiny, base, small, medium, large-v3.",
     )
+    parser.add_argument(
+        "--reranker",
+        action="store_true",
+        help="Download the cross-encoder reranker instead of the embedding model.",
+    )
+    parser.add_argument(
+        "--reranker-model",
+        default=settings.reranker_model_name,
+        help="Reranker repo id, e.g. BAAI/bge-reranker-v2-m3.",
+    )
+    parser.add_argument(
+        "--reranker-revision",
+        default=settings.reranker_model_revision,
+        help="Pinned reranker revision. Defaults to the configured value.",
+    )
     args = parser.parse_args()
 
     if args.whisper:
         return download_whisper(args.whisper_model, args.verify)
+
+    if args.reranker:
+        return download_reranker(args.reranker_model, args.reranker_revision, args.verify)
 
     try:
         from huggingface_hub import snapshot_download

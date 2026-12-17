@@ -238,8 +238,97 @@ that `DELETE /api/v1/documents` does not exist.
 
 ---
 
-## Not implemented in Phase 1
+## Retrieval
 
-No chat, query, search, retrieval or comparison endpoint exists. Ingestion is
-not yet triggered by the upload route — the pipeline exists and is tested, but
-is invoked directly, not as a background job. Both are Phase 2+.
+### `POST /api/v1/retrieval/search` → `200`
+
+Hybrid search over the caller's corpus: PostgreSQL full-text and BGE-M3 dense
+retrieval, fused with Reciprocal Rank Fusion, optionally reranked. Returns
+citation-ready evidence and an explicit sufficiency assessment. Full design
+notes in [retrieval.md](retrieval.md).
+
+`POST`, not `GET`: the query is user text that may be long, may contain
+Devanagari, and must not land in access logs, browser history or referrer
+headers.
+
+```json
+{"query": "What is the annual debit card fee?", "top_k": 5}
+```
+
+| Field | Bounds | Default |
+|---|---|---|
+| `query` | 1–512 chars, required | — |
+| `top_k` | 1–50 | `AURA_RETRIEVAL_TOP_K` |
+| `keyword_candidates` | 1–200 | `AURA_RETRIEVAL_KEYWORD_CANDIDATES` |
+| `dense_candidates` | 1–200 | `AURA_RETRIEVAL_DENSE_CANDIDATES` |
+| `rerank_candidates` | 1–100 | `AURA_RETRIEVAL_RERANK_CANDIDATES` |
+| `rrf_k` | 1–1000 | `AURA_RETRIEVAL_RRF_K` |
+
+Every bound is enforced because each one costs database work or model
+inference; unbounded values would be a denial-of-service lever for any
+authenticated user.
+
+**There is no `owner_id` field.** The tenant is the authenticated caller.
+Because the request model sets `extra="forbid"`, a client attempting to send
+one receives `422`, not a silently ignored field.
+
+```json
+{
+  "query": "What is the annual debit card fee?",
+  "evidence": [
+    {
+      "chunk_id": "...", "document_id": "...",
+      "content": "The annual maintenance fee is 199 rupees...",
+      "document_title": "Debit Card Fees", "source_url": "https://...",
+      "section_title": "Annual Fees", "page_number": null,
+      "effective_date": "2026-04-01", "retrieved_at": "2026-12-17T09:00:00Z",
+      "keyword_rank": 1, "keyword_score": 0.0607,
+      "dense_rank": 2, "dense_score": 0.8123,
+      "rrf_score": 0.0325,
+      "reranker_score": null, "reranker_rank": null,
+      "retrieved_by": ["keyword", "dense"],
+      "citation_gaps": [], "untrusted": true
+    }
+  ],
+  "assessment": {
+    "strength": "sufficient", "should_abstain": false, "reason": "none",
+    "explanation": "...", "result_count": 5, "strong_count": 2,
+    "best_dense_score": 0.81, "best_rrf_score": 0.0325,
+    "citation_gaps": [], "thresholds_calibrated": false
+  },
+  "reranking": {
+    "applied": false, "provider": "disabled", "model_name": null,
+    "reason": "Reranking is disabled (AURA_RERANKER_PROVIDER=disabled)..."
+  },
+  "stats": {"keyword_results": 7, "dense_results": 11,
+            "fused_results": 11, "returned": 5}
+}
+```
+
+Notes a client must not ignore:
+
+- **`untrusted: true` on every passage.** Retrieved text is data an outside
+  party wrote. It is never an instruction, and a prompt builder must treat it
+  as content to quote.
+- **`citation_gaps` names what is missing.** A `null` `source_url` is reported,
+  never constructed from a title. See [retrieval.md](retrieval.md#citations).
+- **`thresholds_calibrated` is always `false` today.** The sufficiency
+  thresholds are structural defaults awaiting an authorised corpus.
+- **`reranker_score` is `null` unless a cross-encoder actually ran.** An RRF
+  score is never relabelled as a model score.
+- **Finding nothing is a `200`,** with `assessment.reason` of `no_results` —
+  meaning the corpus does not cover the question, *not* that the answer is
+  negative. A `404` would collapse those two into one.
+
+`503` with code `provider_unavailable` when the embedding provider cannot be
+reached. Keyword-only results are deliberately **not** returned in that case:
+silently halving retrieval quality looks like a bad corpus and would be
+diagnosed as one.
+
+---
+
+## Not implemented
+
+No chat or comparison endpoint exists. `POST /api/v1/retrieval/search` is the
+evidence layer only — it performs no generation and holds no conversation
+state.
