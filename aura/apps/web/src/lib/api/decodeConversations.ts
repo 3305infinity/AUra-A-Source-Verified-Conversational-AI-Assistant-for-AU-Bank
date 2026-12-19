@@ -19,6 +19,7 @@ import type {
   ConversationMessage,
   ConversationPage,
   ConversationSummary,
+  EvidenceStatus,
   MessageRole,
   MessageTurn,
 } from './conversationTypes'
@@ -60,6 +61,31 @@ function role(value: unknown, what: string): MessageRole {
   throw new Error(`${what}: expected "user" or "assistant", got ${String(value)}`)
 }
 
+const EVIDENCE_STATUSES: readonly EvidenceStatus[] = [
+  'not_applicable',
+  'supported',
+  'partially_withheld',
+  'withheld',
+]
+
+/**
+ * Unknown values fall back to `withheld`, not to `supported`.
+ *
+ * This is the one place in the decoders where an unrecognised value is not
+ * treated as "carry on". A status this build does not know about was added by
+ * a newer server to describe some *further* reason an answer cannot be stood
+ * behind, and guessing "supported" would render exactly the card the server
+ * was trying to stop. Withholding a turn we could have shown is the cheaper
+ * mistake. A missing field is a different case — an older server that never
+ * ran the check at all — and stays `not_applicable`.
+ */
+function evidenceStatus(value: unknown): EvidenceStatus {
+  if (value === undefined || value === null) return 'not_applicable'
+  return EVIDENCE_STATUSES.includes(value as EvidenceStatus)
+    ? (value as EvidenceStatus)
+    : 'withheld'
+}
+
 export function decodeConversationSummary(raw: unknown): ConversationSummary {
   const o = asObject(raw, 'conversation')
   return {
@@ -92,6 +118,11 @@ export function decodeConversationMessage(raw: unknown): ConversationMessage {
     intent: strOrNull(o.intent),
     status: strOrNull(o.status),
     response: decodeStoredResponse(o.response),
+    evidence_status: evidenceStatus(o.evidence_status),
+    withheld_claims:
+      typeof o.withheld_claims === 'number' && Number.isFinite(o.withheld_claims)
+        ? o.withheld_claims
+        : 0,
   }
 }
 

@@ -48,14 +48,34 @@ class CitationRead(AuraModel):
     not supply it — in particular `effective_date` is never populated from
     `retrieved_at`, because when we fetched a page says nothing about when its
     terms took effect.
+
+    ## Why the two newest fields default instead of being required
+
+    This model is not only a response shape. It is also the shape a stored
+    conversation payload is parsed back into, so adding a *required* field
+    retroactively invalidates every turn written before it existed — and the
+    failure is silent, because `stored_response` degrades an unparseable
+    payload to `None` rather than erroring.
+
+    That is not hypothetical. `document_filename` and `indexed_at` were added
+    as required fields and made 124 of the 129 stored turns in the development
+    database unreadable at a stroke. The transcript then fell through to the
+    raw prose in `content`, which is the one path with no evidence check on
+    it, so answers that submission mode had already withdrawn came back as
+    plain text under a `completed` label.
+
+    Any field added here from now on needs a default for the same reason. The
+    live routes populate both explicitly, so the default only ever applies to
+    history.
     """
 
     chunk_id: uuid.UUID
     document_id: uuid.UUID
     document_title: str | None
-    #: The stored filename. Always present, and shown only where there is
-    #: no title -- labelled as a filename, because it is one.
-    document_filename: str | None
+    #: The stored filename. Always present on a fresh citation, and shown only
+    #: where there is no title -- labelled as a filename, because it is one.
+    #: Null only on a turn stored before this field existed.
+    document_filename: str | None = None
     document_version: int | None
     source_id: uuid.UUID | None
     source_version_id: uuid.UUID | None
@@ -66,8 +86,9 @@ class CitationRead(AuraModel):
     #: When the source page was fetched. Only a crawled version has one.
     retrieved_at: datetime | None
     #: When our copy was last written. An uploaded document has this even
-    #: though it has no `retrieved_at`.
-    indexed_at: datetime | None
+    #: though it has no `retrieved_at`. Null on a turn stored before this
+    #: field existed.
+    indexed_at: datetime | None = None
     #: Citation metadata this source cannot supply, named explicitly so a
     #: frontend can show "effective date unavailable" instead of nothing.
     missing_fields: list[str]
@@ -83,6 +104,23 @@ class ClaimRead(AuraModel):
     #: True when the text appears verbatim in a cited document. The
     #: `extractive` provider always quotes; a paraphrasing provider would not.
     verbatim: bool
+    #: True when the quoted sentence stops mid-way, because it spanned a
+    #: chunk boundary and only part of it was retrieved.
+    #:
+    #: A flag rather than a repair. Finishing the sentence would mean putting
+    #: generated text under a citation; dropping the claim would discard
+    #: evidence the reader asked for. Clients should show a "continues in the
+    #: source" indicator and leave the text as it is.
+    #:
+    #: Defaults to `False` so a turn stored before this field existed still
+    #: parses. See the note on `CitationRead`.
+    continues_in_source: bool = False
+    #: True when the quoted sentence starts mid-way, for the same reason at
+    #: the opposite end of the chunk. Clients should show a leading indicator
+    #: and, again, leave the text alone.
+    #:
+    #: Defaults to `False` for the same stored-turn reason.
+    continues_from_source: bool = False
     #: Numbers and dates this claim asserts. Each was confirmed present in a
     #: cited chunk before the claim was accepted.
     facts: list[str]

@@ -147,6 +147,84 @@ describe('AnswerCard', () => {
     })
   })
 
+  describe('a quote that was cut off', () => {
+    const SEVERED = 'Eligibility for an Everyday Savings account requires the applicant to'
+
+    it('says the source continues without finishing the sentence', () => {
+      // The claim spans a chunk boundary, so only this much was retrieved.
+      // The indicator has to be visible and the words have to be untouched —
+      // completing them would put generated text under a citation.
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [makeClaim({ text: SEVERED, continues_in_source: true })],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByTestId('claim-continues')).toBeInTheDocument()
+      expect(screen.getByText(SEVERED)).toBeInTheDocument()
+    })
+
+    it('shows no indicator on a complete sentence', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({ answer: makeAnswer({ claims: [makeClaim()] }) })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.queryByTestId('claim-continues')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('claim-continues-from')).not.toBeInTheDocument()
+    })
+
+    it('says the source started earlier when the opening was cut off', () => {
+      // "nk waives…" is the back half of "Example Bank waives…". The marker
+      // goes in front; the missing words are not supplied.
+      const HEADLESS = 'nk waives the annual maintenance charge for holders aged 60.'
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [makeClaim({ text: HEADLESS, continues_from_source: true })],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByTestId('claim-continues-from')).toBeInTheDocument()
+      expect(screen.getByText(HEADLESS)).toBeInTheDocument()
+    })
+
+    it('marks both ends when a chunk came from the middle of a sentence', () => {
+      const BOTH = 'nk waives the annual maintenance charge for holders aged'
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [
+                makeClaim({
+                  text: BOTH,
+                  continues_from_source: true,
+                  continues_in_source: true,
+                }),
+              ],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByTestId('claim-continues-from')).toBeInTheDocument()
+      expect(screen.getByTestId('claim-continues')).toBeInTheDocument()
+      expect(screen.getByText(BOTH)).toBeInTheDocument()
+    })
+  })
+
   describe('partial answers', () => {
     it('lists what was not answered', () => {
       render(

@@ -117,15 +117,18 @@ describe('AssistantCard', () => {
   })
 
   describe('EMI calculation', () => {
-    it('renders the backend figures verbatim', () => {
+    it('renders the backend figures with every digit intact', () => {
       renderCard(makeEmiResponse())
 
-      // Exact strings, not reformatted numbers: these are Decimal values the
-      // backend already rounded.
-      expect(screen.getByText('10746.95')).toBeInTheDocument()
-      expect(screen.getByText('500000.00')).toBeInTheDocument()
-      expect(screen.getByText('644817.00')).toBeInTheDocument()
-      expect(screen.getByText('144817.00')).toBeInTheDocument()
+      // Grouped for reading, never re-rounded. The digits and the trailing
+      // zeros are exactly what the backend's `Decimal` produced — note
+      // `₹6,44,817.00`, not `644817` and not `6,44,817`. The grouping is a
+      // string operation (`lib/money.ts`); nothing here went through
+      // `Number`, which is where `10746.949999999999` would come from.
+      expect(screen.getByText('₹10,746.95')).toBeInTheDocument()
+      expect(screen.getByText('₹5,00,000.00')).toBeInTheDocument()
+      expect(screen.getByText('₹6,44,817.00')).toBeInTheDocument()
+      expect(screen.getByText('₹1,44,817.00')).toBeInTheDocument()
       expect(screen.getByText('10.5% p.a.')).toBeInTheDocument()
       expect(screen.getByText('60 months')).toBeInTheDocument()
     })

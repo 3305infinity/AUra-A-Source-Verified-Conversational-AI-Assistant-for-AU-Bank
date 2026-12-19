@@ -43,6 +43,8 @@ export function makeClaim(overrides: Partial<Claim> = {}): Claim {
     citations: [makeCitation()],
     aspect: null,
     verbatim: true,
+    continues_in_source: false,
+    continues_from_source: false,
     facts: [],
     ...overrides,
   }

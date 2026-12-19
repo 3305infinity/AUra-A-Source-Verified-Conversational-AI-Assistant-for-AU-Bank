@@ -770,7 +770,7 @@
       },
       "CitationRead": {
         "additionalProperties": false,
-        "description": "Where one claim came from.\n\nEvery field is read from a stored row. A `null` means the document does\nnot supply it — in particular `effective_date` is never populated from\n`retrieved_at`, because when we fetched a page says nothing about when its\nterms took effect.",
+        "description": "Where one claim came from.\n\nEvery field is read from a stored row. A `null` means the document does\nnot supply it — in particular `effective_date` is never populated from\n`retrieved_at`, because when we fetched a page says nothing about when its\nterms took effect.\n\n## Why the two newest fields default instead of being required\n\nThis model is not only a response shape. It is also the shape a stored\nconversation payload is parsed back into, so adding a *required* field\nretroactively invalidates every turn written before it existed — and the\nfailure is silent, because `stored_response` degrades an unparseable\npayload to `None` rather than erroring.\n\nThat is not hypothetical. `document_filename` and `indexed_at` were added\nas required fields and made 124 of the 129 stored turns in the development\ndatabase unreadable at a stroke. The transcript then fell through to the\nraw prose in `content`, which is the one path with no evidence check on\nit, so answers that submission mode had already withdrawn came back as\nplain text under a `completed` label.\n\nAny field added here from now on needs a default for the same reason. The\nlive routes populate both explicitly, so the default only ever applies to\nhistory.",
         "properties": {
           "chunk_id": {
             "format": "uuid",
@@ -920,7 +920,6 @@
           "chunk_id",
           "document_id",
           "document_title",
-          "document_filename",
           "document_version",
           "source_id",
           "source_version_id",
@@ -929,7 +928,6 @@
           "page_number",
           "effective_date",
           "retrieved_at",
-          "indexed_at",
           "missing_fields"
         ],
         "title": "CitationRead",
@@ -956,6 +954,16 @@
             },
             "title": "Citations",
             "type": "array"
+          },
+          "continues_from_source": {
+            "default": false,
+            "title": "Continues From Source",
+            "type": "boolean"
+          },
+          "continues_in_source": {
+            "default": false,
+            "title": "Continues In Source",
+            "type": "boolean"
           },
           "facts": {
             "items": {
@@ -1234,6 +1242,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "evidence_status": {
+            "$ref": "#/components/schemas/EvidenceStatus",
+            "default": "not_applicable"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -1273,6 +1285,11 @@
               }
             ],
             "title": "Status"
+          },
+          "withheld_claims": {
+            "default": 0,
+            "title": "Withheld Claims",
+            "type": "integer"
           }
         },
         "required": [
@@ -2554,6 +2571,17 @@
         ],
         "title": "EvidenceRead",
         "type": "object"
+      },
+      "EvidenceStatus": {
+        "description": "What re-checking a stored turn's evidence found at read time.\n\nLives in the schema layer because a client has to render the four cases\ndifferently: a withheld card must not be drawn as an answer.",
+        "enum": [
+          "not_applicable",
+          "supported",
+          "partially_withheld",
+          "withheld"
+        ],
+        "title": "EvidenceStatus",
+        "type": "string"
       },
       "EvidenceStrength": {
         "enum": [

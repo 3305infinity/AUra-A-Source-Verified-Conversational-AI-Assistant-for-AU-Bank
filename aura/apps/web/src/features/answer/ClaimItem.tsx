@@ -23,6 +23,16 @@ import { ClaimText } from './ClaimText'
  * A claim with zero citations renders with an explicit "no source attached"
  * marker rather than silently looking like the cited ones. The backend should
  * not emit one, and if it does the UI must not conceal it.
+ *
+ * `continues_in_source` is surfaced for the same reason. A quoted sentence
+ * can span a chunk boundary, so the half that was retrieved ends mid-phrase —
+ * "…requires the applicant to" is a real example from the demo. The indicator
+ * says the sentence continues; it does not finish it. Finishing it would mean
+ * putting generated text under a citation.
+ *
+ * `continues_from_source` is the same injury at the other end — "nk waives the
+ * annual maintenance charge…" is the back half of "Example Bank waives…" — and
+ * gets a leading marker for the same reason.
  */
 export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: number }) {
   const [open, setOpen] = useState(false)
@@ -54,7 +64,25 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
                 aria-label="Quoted verbatim from the source"
               />
             )}
+            {claim.continues_from_source && (
+              <span
+                className="mr-1 whitespace-nowrap text-[0.75rem] font-medium text-ink-subtle"
+                data-testid="claim-continues-from"
+                title="The quoted sentence spans a chunk boundary; its beginning is not in the retrieved text."
+              >
+                [the source sentence starts earlier…]
+              </span>
+            )}
             <ClaimText text={claim.text} />
+            {claim.continues_in_source && (
+              <span
+                className="ml-1 whitespace-nowrap text-[0.75rem] font-medium text-ink-subtle"
+                data-testid="claim-continues"
+                title="The quoted sentence spans a chunk boundary; only the retrieved part is shown."
+              >
+                […continues in the source]
+              </span>
+            )}
           </div>
 
           {/* Numbers and dates the backend confirmed present in a cited chunk

@@ -77,6 +77,17 @@ export interface Claim {
   aspect: string | null
   /** True when the text appears verbatim in a cited document. */
   verbatim: boolean
+  /**
+   * True when the quoted sentence stops mid-way, because it spanned a chunk
+   * boundary and only part of it was retrieved.
+   *
+   * Show an indicator; do not complete the sentence. The server will not
+   * finish it either — generated text under a citation is the one thing a
+   * grounded assistant must not produce.
+   */
+  continues_in_source: boolean
+  /** True when the quoted sentence starts mid-way, for the same reason. */
+  continues_from_source: boolean
   /** Numbers and dates confirmed present in a cited chunk. */
   facts: string[]
 }

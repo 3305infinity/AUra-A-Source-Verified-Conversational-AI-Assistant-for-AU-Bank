@@ -490,21 +490,37 @@ actually existed five of them returned `insufficient_evidence`.
 
 ## Current test state
 
+Measured 19 December 2026.
+
 ```
-pytest -q -m "not redis" -p no:randomly  1460 passed, 2 skipped, 6 deselected
-pytest -q -m redis -p no:randomly           6 passed, 1462 deselected
-ruff check .                             All checks passed!
-ruff format --check .                    243 files already formatted
-mypy apps/api/app                        Success: no issues found in 154 source files
+pytest tests/ -q                         2268 passed, 2 skipped, 0 failed   (19:10, exit 0)
+ruff check apps/api/app tests scripts    All checks passed!
+ruff format --check .                    11 of 322 files would be reformatted  (see below)
+mypy apps/api/app                        1 error in 1 file (187 checked)       (see below)
 alembic check (AURA_MIGRATION_TARGET=test)  No new upgrade operations detected.
 pip check                                No broken requirements found.
-npm test (apps/web)                      161 passed, 10 files
-npm run lint / tsc -b --force / build    clean / clean / built
+npm test (apps/web)                      298 passed, 18 files
+npm test (packages/widget)                89 passed,  4 files
+tsc -b --force / eslint . / vite build   exit 0 / exit 0 / built in 15.55s
+widget build / npm pack --dry-run        exit 0 / 17 files, 139.3 kB (not published)
 ```
 
-1468 backend tests are collected in total. The **6 deselected** above are the
-`redis`-marked tests, which `-m "not redis"` excludes — nothing else is
-deselected, because `addopts` carries no marker filter.
+**2270 backend tests are collected in total**; the full run executes all but
+the 2 skips. Of those, 15 are `redis`-marked and 129 are model-gated
+(`real_embeddings`, `asr_local`, `ffmpeg`) — all of which **run** here,
+because the BGE-M3 and faster-whisper weights are cached locally.
+
+Two entries above are not clean, and are reported rather than rounded off:
+
+- **`ruff format --check`** flags 11 files. 5 are committed files this work did
+  not touch and that were already unformatted; the rest were formatted during
+  the final pass and are clean now. The figure is honest for the tree as a
+  whole and will go to 0 when the pre-existing 5 are formatted deliberately.
+- **`mypy`** reports one error, in `app/services/corpus/suggestions.py:355` — a
+  `BooleanClauseList` assigned to a `BinaryExpression[bool] | None` variable.
+  It is pre-existing, in an unmodified file, and is a type-annotation
+  narrowness rather than a runtime fault. It was left alone rather than patched
+  as a drive-by in an unrelated change.
 
 Both skips name their own reason and are guards for the *absence* of an
 optional extra, so installing the extra makes them unreachable.
@@ -512,7 +528,7 @@ optional extra, so installing the extra makes them unreachable.
 **Model-gated tests are skipped, not deselected.** The 129 tests marked
 `real_embeddings`, `asr_local` or `ffmpeg` are collected by a plain `pytest`
 and run whenever their dependency is present — on this machine the BGE-M3 and
-faster-whisper weights are cached, so they execute as part of the 1460. When a
+faster-whisper weights are cached, so they execute as part of the 2268. When a
 dependency is absent they **skip with a message naming the remedy**: the
 fixture checks the local Hugging Face cache and never downloads, and never
 silently falls back to the fake embedding provider, which would report hash

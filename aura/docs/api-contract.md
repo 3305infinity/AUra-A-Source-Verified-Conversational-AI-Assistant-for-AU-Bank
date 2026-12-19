@@ -455,7 +455,8 @@ makes it trustworthy.
             "missing_fields": ["effective_date"]
           }
         ],
-        "aspect": null, "verbatim": true, "facts": ["199 rupees"]
+        "aspect": null, "verbatim": true, "facts": ["199 rupees"],
+        "continues_in_source": false, "continues_from_source": false
       }
     ],
     "language": "en",
@@ -497,6 +498,13 @@ was not.
   deliberately not returned.
 - **`conflicts` are shown, never resolved.** A later effective date does not
   win; `date_separated` reports that dates differ.
+- **`continues_in_source` / `continues_from_source` mean the quoted sentence
+  was cut by a chunk boundary** at the end or the start. Render an indicator —
+  the shipped clients use `[…continues in the source]` and `[the source
+  sentence starts earlier…]`. **Do not complete the sentence.** The server
+  will not either: generated text under a citation is the one thing a grounded
+  client must never produce. Both default to `false`, so an older client that
+  ignores them is wrong only by omission.
 - **`unanswered_aspects` is never filled in by inference.** A missing waiver
   condition stays missing.
 
@@ -744,25 +752,55 @@ first.
     {
       "id": "…", "role": "user", "content": "What is the annual fee?",
       "created_at": "2026-12-18T09:00:01Z",
-      "intent": null, "status": null, "response": null
+      "intent": null, "status": null, "response": null,
+      "evidence_status": "not_applicable", "withheld_claims": 0
     },
     {
       "id": "…", "role": "assistant", "content": "The annual fee is …",
       "created_at": "2026-12-18T09:00:04Z",
       "intent": "faq", "status": "completed",
-      "response": { "...": "the full AssistantResponse, as returned" }
+      "response": { "...": "the full AssistantResponse, as returned" },
+      "evidence_status": "supported", "withheld_claims": 0
     }
   ],
   "total_messages": 2, "limit": 100, "offset": 0
 }
 ```
 
-`response` is the stored `AssistantResponse` verbatim, so a reopened thread
-renders exactly what the user saw — claims, citations, comparison cells,
-calculator figures, handoff text and abstention states included. It is `null`
-on a user turn, and `null` on an assistant turn whose stored payload no longer
-validates against the current response shape; `content` still carries the
-prose in that case.
+`response` is the stored `AssistantResponse`, **re-validated against the
+current corpus policy before it is returned** — not replayed blindly. A
+reopened thread renders what the user saw *only while the evidence behind it
+is still authorised*. Claims, citations, comparison cells, calculator figures,
+handoff text and abstention states are all included when it is.
+
+Two companion fields say what happened:
+
+| Field | Values |
+|---|---|
+| `evidence_status` | `not_applicable` · `supported` · `partially_withheld` · `withheld` |
+| `withheld_claims` | how many claims were dropped (`0` unless withheld) |
+
+* **`supported`** — every chunk the answer cites is still visible. The stored
+  object is returned unchanged.
+* **`partially_withheld`** — some citations are gone. Those claims are
+  removed; the rest are returned, and `withheld_claims` counts the removals.
+* **`withheld`** — nothing it cited is visible any more, *or* the stored
+  payload no longer validates and the server is in submission mode. `response`
+  becomes `null`, `status` becomes `"withheld"`, and `content` is replaced by
+  an explicit withdrawal notice in the answer's language. **The user's question
+  is preserved; only the answer is withdrawn.** Nothing is deleted — restoring
+  the source's approval restores the turn.
+* **`not_applicable`** — a user turn, or an assistant turn with no claims to
+  check.
+
+Visibility is decided by the same `visible_chunk_predicate` that filters
+retrieval, so there is no way for a reopened thread to show an answer the
+system would decline to produce today.
+
+`response` is also `null` on a user turn, and in *development* mode on an
+assistant turn whose stored payload no longer validates against the current
+response shape — `content` still carries the prose in that case, so schema
+drift does not become data loss on a developer's machine.
 
 Ordering is `created_at`, then `role`. The role tiebreak is load-bearing:
 `created_at` defaults to `clock_timestamp()` rather than `now()` precisely

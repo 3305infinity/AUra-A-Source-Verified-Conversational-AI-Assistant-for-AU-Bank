@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 from app.services.answers.facts import Fact
+from app.services.answers.presentation import begins_mid_sentence, is_truncated
 from app.services.retrieval.evidence import Evidence
 
 __all__ = [
@@ -183,6 +184,37 @@ class Claim:
     #: Verbatim from a source document. True for the extractive provider,
     #: which quotes rather than composes; a paraphrasing provider sets False.
     verbatim: bool = True
+
+    @property
+    def continues_in_source(self) -> bool:
+        """True when this claim stops mid-sentence.
+
+        A quoted sentence can span a chunk boundary, so the half that was
+        retrieved ends where the chunk did -- "Eligibility for an Everyday
+        Savings account requires the applicant to" is a real example, quoted
+        faithfully and visibly unfinished.
+
+        Reported rather than repaired. Completing the sentence would mean
+        generating text and then showing it under a citation, which is the
+        one thing a grounded assistant must never do; dropping the claim
+        would discard evidence the user asked for. So the reader is told the
+        source continues and can follow the citation to read the rest.
+        """
+        return is_truncated(self.text)
+
+    @property
+    def continues_from_source(self) -> bool:
+        """True when this claim starts part-way through a sentence.
+
+        The mirror of `continues_in_source`, and it happens for the same
+        reason at the other end of the chunk -- "nk waives the annual
+        maintenance charge for account holders aged 60" is the tail of a
+        sentence whose "Example Ba" stayed in the previous chunk.
+
+        Reported for the same reason too. Restoring the missing head would be
+        model-generated text under a citation.
+        """
+        return begins_mid_sentence(self.text)
 
     @property
     def citation_gaps(self) -> tuple[str, ...]:

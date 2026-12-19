@@ -93,10 +93,35 @@ export function makeSummary(overrides: Partial<ConversationSummary> = {}): Conve
   }
 }
 
+/**
+ * The English `EVIDENCE_WITHDRAWN` message, copied from
+ * `apps/api/app/services/answers/messages.py`.
+ *
+ * Duplicated rather than imported because this is a TypeScript test and that
+ * is a Python table. If the two drift the contract tests catch it, not this —
+ * what matters here is only that a withheld turn carries *a* notice and not
+ * the answer it replaced.
+ */
+export const WITHDRAWN_NOTICE =
+  'This earlier answer is no longer being shown. The documents it cited are ' +
+  'not in the authorised corpus any more, so AUra cannot stand behind it. ' +
+  'The question is kept here; the answer is not an AU Bank statement and ' +
+  'should not be relied on.'
+
 export function makeStoredTurn(
   question: string,
   response: AssistantResponse,
   at = '2026-12-18T10:00:01Z',
+  /**
+   * What the server's evidence re-check found. Defaults to the ordinary case
+   * — a turn whose evidence is still authorised — so existing tests read the
+   * same. Pass `'withheld'` with a null response to build the turn whose
+   * sources have since left the corpus.
+   */
+  evidence: Pick<ConversationMessage, 'evidence_status' | 'withheld_claims'> = {
+    evidence_status: 'supported',
+    withheld_claims: 0,
+  },
 ): ConversationMessage[] {
   return [
     {
@@ -107,15 +132,24 @@ export function makeStoredTurn(
       intent: null,
       status: null,
       response: null,
+      evidence_status: 'not_applicable',
+      withheld_claims: 0,
     },
     {
       id: nextId('msg'),
       role: 'assistant',
-      content: response.message,
+      // A withheld turn carries the server's notice, not the prose it is
+      // withholding. `content` is what a client renders when `response` is
+      // null, so leaving the old text here would hide the card and replay the
+      // sentences anyway — which is the defect, in a smaller box. The server
+      // substitutes it in `revalidate_messages`; this mirrors that.
+      content:
+        evidence.evidence_status === 'withheld' ? WITHDRAWN_NOTICE : response.message,
       created_at: at,
       intent: response.intent,
-      status: response.status,
-      response,
+      status: evidence.evidence_status === 'withheld' ? 'withheld' : response.status,
+      response: evidence.evidence_status === 'withheld' ? null : response,
+      ...evidence,
     },
   ]
 }

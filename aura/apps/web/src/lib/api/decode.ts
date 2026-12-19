@@ -123,6 +123,12 @@ export function decodeClaim(raw: unknown): Claim {
     citations: asArray(o.citations ?? [], 'claim.citations').map(decodeCitation),
     aspect: strOrNull(o.aspect),
     verbatim: bool(o.verbatim),
+    // Absent on a turn stored before the field existed. `false` is the safe
+    // default: it shows no indicator, which is what an older turn's text
+    // already looked like, rather than marking every historical claim as cut
+    // off.
+    continues_in_source: o.continues_in_source === true,
+    continues_from_source: o.continues_from_source === true,
     facts: stringList(o.facts),
   }
 }

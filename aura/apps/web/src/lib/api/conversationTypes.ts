@@ -37,6 +37,21 @@ export interface ConversationPage {
   offset: number
 }
 
+/**
+ * What the server found when it re-checked a stored turn's evidence.
+ *
+ * A stored answer asserts something about the corpus at the moment it was
+ * written, and approval can be withdrawn afterwards. The server re-runs the
+ * visibility rule at read time and reports the outcome here, so these four
+ * cases have to render differently — a `withheld` turn must never be drawn
+ * as an answer.
+ */
+export type EvidenceStatus =
+  | 'not_applicable'
+  | 'supported'
+  | 'partially_withheld'
+  | 'withheld'
+
 export interface ConversationMessage {
   id: string
   role: MessageRole
@@ -48,11 +63,17 @@ export interface ConversationMessage {
   /**
    * The full structured result as it was produced.
    *
-   * Null on a user turn. Also null on an assistant turn whose stored payload
-   * no longer matches the current response shape — in which case `content`
-   * still carries the prose, and the UI shows that rather than nothing.
+   * Null on a user turn. Null on an assistant turn whose stored payload no
+   * longer matches the current response shape — in which case `content` still
+   * carries the prose, and the UI shows that rather than nothing. Null also
+   * when `evidence_status` is `withheld`, where `content` carries the server's
+   * notice instead.
    */
   response: AssistantResponse | null
+  /** See {@link EvidenceStatus}. Absent on an older server: treated as `not_applicable`. */
+  evidence_status: EvidenceStatus
+  /** How many claims the re-check dropped. Shown, not hidden. */
+  withheld_claims: number
 }
 
 export interface ConversationDetail {

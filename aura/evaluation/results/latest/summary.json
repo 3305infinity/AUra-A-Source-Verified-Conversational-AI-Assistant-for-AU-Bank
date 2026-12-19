@@ -22,7 +22,7 @@
     "headline_score": "There is none, by design. Results are reported per provenance and never averaged across them. A synthetic benchmark cannot prove AU Bank answer accuracy.",
     "versioning": "This directory is immutable once results have been published against it. Changing an expectation, adding an example or editing a corpus it references means a new version directory, so that two reports quoting v1 are quoting the same thing."
   },
-  "generated_at": "2026-12-18T15:21:54+00:00",
+  "generated_at": "2026-12-19T16:00:41+00:00",
   "settings": "provider=extractive, embeddings=bge_m3, top_k=10, similarity floor removed",
   "bedrock": "NOT RUN - answer_provider is 'extractive', which calls no model",
   "embedding_provider": "bge_m3",
@@ -235,9 +235,9 @@
       },
       "retrieval": {
         "citation_precision": 0.6397435897435897,
-        "mrr": 0.8527131782945736,
-        "ndcg_at_10": 0.8665548722591375,
-        "ndcg_at_5": 0.8665548722591375,
+        "mrr": 0.8410852713178294,
+        "ndcg_at_10": 0.8579718432724273,
+        "ndcg_at_5": 0.8579718432724273,
         "recall_at_10": 0.9069767441860465,
         "recall_at_5": 0.9069767441860465
       }

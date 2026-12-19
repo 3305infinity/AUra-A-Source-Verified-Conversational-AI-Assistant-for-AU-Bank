@@ -7,6 +7,7 @@ import { collectSources } from '@/features/sources/registry'
 import type { CalculationInputsWrite } from '@/lib/api/assistantTypes'
 import type { Strings } from '@/lib/i18n'
 
+import { suppliedInputsFor } from './calculationFollowUp'
 import { AssistantBubble, UserBubble } from './MessageBubble'
 import { isAssistantMessage, type AssistantMessage, type ChatMessage } from './types'
 
@@ -122,9 +123,16 @@ export function MessageList({
         aria-live="polite"
         aria-label="Conversation"
       >
-        {messages.map((message) => {
+        {messages.map((message, index) => {
           if (message.role === 'user') {
-            return <UserBubble key={message.id} message={message} label={strings.you} />
+            return (
+              <UserBubble
+                key={message.id}
+                message={message}
+                label={strings.you}
+                suppliedInputs={suppliedInputsFor(messages, index)}
+              />
+            )
           }
 
           const bubble = (

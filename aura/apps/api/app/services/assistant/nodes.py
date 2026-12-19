@@ -30,6 +30,7 @@ from app.services.answers.messages import MessageKey, for_language
 from app.services.answers.service import AnswerRequest, AnswerService
 from app.services.assistant.calculators.emi import CalculationError, calculate_emi
 from app.services.assistant.calculators.fd import CompoundingFrequency, calculate_fd_maturity
+from app.services.assistant.calculators.formatting import rupees
 from app.services.assistant.intent import classify_intent
 from app.services.assistant.parse import parse_calculation_inputs
 from app.services.assistant.state import (
@@ -418,12 +419,16 @@ async def emi_node(state: AssistantState) -> dict[str, Any]:
         "resolved_inputs": inputs,
         "calculation_emi": result,
         "status": AssistantStatus.COMPLETED,
+        # Indian grouping, matching the card the sentence sits above. `{:,}`
+        # would write 5,000,000 beside the card's 50,00,000 -- the same
+        # number in two conventions, in one view.
         "message": (
-            f"On a principal of {result.principal:,} at "
+            f"On a principal of {rupees(result.principal)} at "
             f"{result.annual_rate_percent}% a year over {result.tenure_months} "
-            f"months, the equated monthly instalment is {result.monthly_emi:,}. "
-            f"Total repayment is {result.total_payment:,}, of which "
-            f"{result.total_interest:,} is interest."
+            f"months, the equated monthly instalment is "
+            f"{rupees(result.monthly_emi)}. Total repayment is "
+            f"{rupees(result.total_payment)}, of which "
+            f"{rupees(result.total_interest)} is interest."
         ),
         "notes": result.assumptions,
     }
@@ -470,11 +475,11 @@ async def fd_node(state: AssistantState) -> dict[str, Any]:
         "calculation_fd": result,
         "status": AssistantStatus.COMPLETED,
         "message": (
-            f"A deposit of {result.principal:,} at {result.annual_rate_percent}% "
-            f"a year for {result.tenure_months} months, compounded "
-            f"{result.compounding.value.replace('_', '-')}, matures at "
-            f"{result.maturity_amount:,}, including {result.interest_earned:,} "
-            "of interest."
+            f"A deposit of {rupees(result.principal)} at "
+            f"{result.annual_rate_percent}% a year for {result.tenure_months} "
+            f"months, compounded {result.compounding.value.replace('_', '-')}, "
+            f"matures at {rupees(result.maturity_amount)}, including "
+            f"{rupees(result.interest_earned)} of interest."
         ),
         "notes": tuple(notes),
     }

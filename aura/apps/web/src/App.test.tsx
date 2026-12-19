@@ -286,6 +286,192 @@ describe('App', () => {
       expect(screen.getByText('Answered')).toBeInTheDocument()
     })
 
+    it('draws a withdrawn answer as withdrawn, not as an answer', async () => {
+      // The demo defect in its final form. Submission mode stopped the
+      // fictional sample fee schedule being retrieved; reopening the thread
+      // that had already quoted it served the whole card back, green and
+      // `Answered`, because replay never re-checked the evidence. The server
+      // now returns `evidence_status: withheld` with a null response, and
+      // this asserts the UI honours that rather than rendering an empty card.
+      const user = userEvent.setup()
+      mockConversationApi({
+        existing: [
+          {
+            summary: makeSummary({ title: 'Charges thread', message_count: 2 }),
+            messages: makeStoredTurn(
+              'What are the fees?',
+              makeAssistantResponse(),
+              '2026-12-18T10:00:01Z',
+              { evidence_status: 'withheld', withheld_claims: 1 },
+            ),
+          },
+        ],
+      })
+
+      renderApp()
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^Charges thread/ })).toBeInTheDocument(),
+      )
+      await user.click(screen.getByRole('button', { name: /^Charges thread/ }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('evidence-withdrawn')).toBeInTheDocument(),
+      )
+      // The claim, the grounded-answer badge and the Sources affordance are
+      // all gone. Any one of them surviving would be the old card wearing a
+      // different label.
+      expect(screen.queryByText('The annual debit card fee is $199.')).not.toBeInTheDocument()
+      expect(screen.queryByText('Answered')).not.toBeInTheDocument()
+      // The question is still there: §B forbids deleting history.
+      expect(within(screen.getByRole('log')).getByText('What are the fees?')).toBeInTheDocument()
+    })
+
+    it('says how many statements were dropped from a shortened answer', async () => {
+      const user = userEvent.setup()
+      mockConversationApi({
+        existing: [
+          {
+            summary: makeSummary({ title: 'Partial', message_count: 2 }),
+            messages: makeStoredTurn(
+              'What are the fees?',
+              makeAssistantResponse(),
+              '2026-12-18T10:00:01Z',
+              { evidence_status: 'partially_withheld', withheld_claims: 2 },
+            ),
+          },
+        ],
+      })
+
+      renderApp()
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^Partial/ })).toBeInTheDocument(),
+      )
+      await user.click(screen.getByRole('button', { name: /^Partial/ }))
+
+      await waitFor(() =>
+        expect(screen.getByTestId('evidence-partially-withheld')).toHaveTextContent(
+          /2 statements have been withdrawn/,
+        ),
+      )
+      // The surviving claim is still shown. Withholding the whole answer
+      // because part of it lapsed would throw away evidence that is still
+      // good.
+      expect(
+        within(screen.getByRole('log')).getByText('The annual debit card fee is $199.'),
+      ).toBeInTheDocument()
+    })
+
+    /**
+     * One submission, one pair of turns — through every path that could
+     * append a second copy.
+     *
+     * The reported transcript showed repeated content, so each of these
+     * counts the bubbles rather than asserting the text is present: a
+     * duplicate passes `getByText`-style assertions perfectly well, and in
+     * fact `getByText` *throws* on a duplicate, which is how a count-free
+     * test can hide one behind an unrelated-looking failure.
+     */
+    describe('no duplicates', () => {
+      const QUESTION = 'What are the fees?'
+
+      /** Every bubble in the transcript holding this exact text. */
+      function bubbles(text: string) {
+        return within(screen.getByRole('log')).getAllByText(text)
+      }
+
+      it('appends one user turn and one answer per submission', async () => {
+        const user = userEvent.setup()
+        const api = mockConversationApi({ answers: [makeAssistantResponse()] })
+
+        renderApp()
+        await waitForReady()
+        await user.type(screen.getByRole('textbox'), `${QUESTION}{Enter}`)
+
+        await waitFor(() =>
+          expect(bubbles('The annual debit card fee is $199.')).toHaveLength(1),
+        )
+        expect(bubbles(QUESTION)).toHaveLength(1)
+        // And exactly one request reached the server, so the count above is
+        // not one render of two stored turns.
+        expect(submissions(api)).toHaveLength(1)
+      })
+
+      it('does not duplicate when the thread is reopened', async () => {
+        const user = userEvent.setup()
+        mockConversationApi({ answers: [makeAssistantResponse()] })
+
+        renderApp()
+        await waitForReady()
+        await user.type(screen.getByRole('textbox'), `${QUESTION}{Enter}`)
+        await waitFor(() =>
+          expect(bubbles('The annual debit card fee is $199.')).toHaveLength(1),
+        )
+
+        // Away and back. The optimistic turns were swapped for the stored
+        // ids on arrival; if they had not been, the refetch would land
+        // beside them rather than replacing them.
+        await user.click(screen.getByRole('button', { name: /New conversation/i }))
+        await user.click(screen.getByRole('button', { name: new RegExp(`^${QUESTION}`) }))
+
+        await waitFor(() =>
+          expect(bubbles('The annual debit card fee is $199.')).toHaveLength(1),
+        )
+        expect(bubbles(QUESTION)).toHaveLength(1)
+      })
+
+      it('does not duplicate when switching between two threads', async () => {
+        const user = userEvent.setup()
+        mockConversationApi({
+          existing: [
+            {
+              summary: makeSummary({ title: 'First thread', message_count: 2 }),
+              messages: makeStoredTurn(QUESTION, makeAssistantResponse()),
+            },
+            {
+              summary: makeSummary({ title: 'Second thread', message_count: 2 }),
+              messages: makeStoredTurn('Another question', makeAssistantResponse()),
+            },
+          ],
+        })
+
+        renderApp()
+        await waitForReady()
+
+        for (const title of ['First thread', 'Second thread', 'First thread']) {
+          await user.click(screen.getByRole('button', { name: new RegExp(`^${title}`) }))
+          await waitFor(() =>
+            expect(bubbles('The annual debit card fee is $199.')).toHaveLength(1),
+          )
+        }
+        expect(bubbles(QUESTION)).toHaveLength(1)
+      })
+
+      it('does not duplicate when a failed turn is retried', async () => {
+        const user = userEvent.setup()
+        const api = mockConversationApi({
+          answers: [makeAssistantResponse()],
+          failMessagesWith: { status: 503, body: { error: { code: 'server', message: 'x' } } },
+        })
+
+        renderApp()
+        await waitForReady()
+        await user.type(screen.getByRole('textbox'), `${QUESTION}{Enter}`)
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: /try again/i })).toBeInTheDocument(),
+        )
+
+        await user.click(screen.getByRole('button', { name: /try again/i }))
+
+        await waitFor(() =>
+          expect(bubbles('The annual debit card fee is $199.')).toHaveLength(1),
+        )
+        // The retry replaced the failed turn in place rather than appending
+        // a second question above a second answer.
+        expect(bubbles(QUESTION)).toHaveLength(1)
+        expect(submissions(api)).toHaveLength(2)
+      })
+    })
+
     it('keeps an exact decimal through storage', async () => {
       const user = userEvent.setup()
       mockConversationApi({
@@ -302,7 +488,9 @@ describe('App', () => {
       await user.click(screen.getByRole('button', { name: /^EMI/ }))
 
       // Not 10746.949999999999: the instalment is a string end to end.
-      await waitFor(() => expect(screen.getByText('10746.95')).toBeInTheDocument())
+      // Commas are added for reading by a string operation; the digits and
+      // the trailing zeros are the backend's `Decimal`, untouched.
+      await waitFor(() => expect(screen.getByText('₹10,746.95')).toBeInTheDocument())
     })
 
     it('renames a conversation', async () => {
@@ -766,7 +954,7 @@ describe('App', () => {
       await user.type(screen.getByLabelText('Tenure'), '60')
       await user.click(screen.getByRole('button', { name: 'Calculate' }))
 
-      await waitFor(() => expect(screen.getByText('10746.95')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getByText('₹10,746.95')).toBeInTheDocument())
 
       // The second submission carries the figures the user typed.
       expect(submissions(api)[1]!.body?.calculation).toEqual({
@@ -782,6 +970,34 @@ describe('App', () => {
       // The earlier exchange stays, because the server stored it. The live
       // transcript has to match the one a reload returns.
       expect(screen.getByText('More detail needed')).toBeInTheDocument()
+    })
+
+    it('shows the figures the follow-up supplied instead of repeating the question', async () => {
+      // Answering a `needs_input` prompt resends the original question, so
+      // the stored thread holds that text twice and the transcript read as
+      // the user asking the same thing over again. The three figures they
+      // actually typed appeared in no user turn at all — they were visible
+      // only inside the assistant's reply.
+      const user = userEvent.setup()
+      mockConversationApi({ answers: [makeNeedsInputResponse(), makeEmiResponse()] })
+
+      renderApp()
+      await waitForReady()
+      await user.type(screen.getByRole('textbox'), 'Calculate EMI for a loan.{Enter}')
+      await waitFor(() => expect(screen.getByText('More detail needed')).toBeInTheDocument())
+
+      await user.type(screen.getByLabelText('Loan amount'), '500000')
+      await user.type(screen.getByLabelText('Annual interest rate'), '10.5')
+      await user.type(screen.getByLabelText('Tenure'), '60')
+      await user.click(screen.getByRole('button', { name: 'Calculate' }))
+
+      const supplied = await screen.findByTestId('supplied-calculation-inputs')
+      // Read back from what the server recorded receiving, not from the form.
+      expect(supplied).toHaveTextContent('₹5,00,000')
+      expect(supplied).toHaveTextContent('10.5%')
+      expect(supplied).toHaveTextContent('60 months')
+      // Exactly one bubble is labelled: the first question supplied nothing.
+      expect(screen.getAllByTestId('supplied-calculation-inputs')).toHaveLength(1)
     })
 
     it('hands off an account question without fabricating contacts', async () => {

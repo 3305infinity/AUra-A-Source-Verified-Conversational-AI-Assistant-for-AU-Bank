@@ -4,13 +4,22 @@ Same contract as every other route: there is no `owner_id` field anywhere in
 this module, and `extra="forbid"` turns an attempt to send one into a 422.
 Tenant identity comes from the verified token and nowhere else.
 
-## Why the stored payload is returned as-is
+## Why the stored payload is returned almost as-is
 
-`ConversationMessageRead.response` carries the `AssistantResponse` exactly as
-it was produced, so a reloaded thread renders what the user actually saw —
-claims, citations, comparison cells, calculation figures and abstention
-states. It is typed as `AssistantResponse` rather than a loose dict so that a
-shape change is caught at the boundary instead of surfacing as a blank card.
+`ConversationMessageRead.response` carries the `AssistantResponse` as it was
+produced, so a reloaded thread renders what the user actually saw — claims,
+citations, comparison cells, calculation figures and abstention states. It is
+typed as `AssistantResponse` rather than a loose dict so that a shape change
+is caught at the boundary instead of surfacing as a blank card.
+
+The single exception is evidence. A stored answer asserts something about the
+corpus at the moment it was written, and approval can be withdrawn, a version
+superseded, a deployment moved to submission mode. Replaying such a card
+unchanged would show withdrawn material as a current AU Bank answer, which is
+how a fictional sample fee schedule kept appearing after retrieval had already
+stopped serving it. So claims are re-checked against the corpus at read time
+and `evidence_status` says what that check found. Nothing is deleted: restore
+the source and the transcript comes back.
 
 Monetary values inside it are JSON **strings**, because that is how the API
 serialises `Decimal`. They are never parsed to a float on the way in or out —
@@ -19,6 +28,7 @@ an instalment must survive storage unchanged.
 
 from __future__ import annotations
 
+import enum
 import uuid
 from datetime import datetime
 from typing import Annotated
@@ -40,6 +50,23 @@ MAX_TITLE_LENGTH = 200
 #: assistant endpoint bounds it the same way. The larger message limit exists
 #: for the assistant's own prose, which can be longer than any question.
 MAX_QUESTION_LENGTH = 512
+
+
+class EvidenceStatus(str, enum.Enum):
+    """What re-checking a stored turn's evidence found at read time.
+
+    Lives in the schema layer because a client has to render the four cases
+    differently: a withheld card must not be drawn as an answer.
+    """
+
+    #: Nothing to check — a user turn, a refusal, a handoff, a calculation.
+    NOT_APPLICABLE = "not_applicable"
+    #: Every claim still rests on evidence this tenant may retrieve.
+    SUPPORTED = "supported"
+    #: Some claims were dropped; the ones shown are still grounded.
+    PARTIALLY_WITHHELD = "partially_withheld"
+    #: No claim survived. `response` is null and `content` carries a notice.
+    WITHHELD = "withheld"
 
 
 class ConversationCreate(AuraModel):
@@ -86,10 +113,23 @@ class ConversationMessageRead(AuraModel):
     #: Which workflow ran and how it ended. Null on a user turn.
     intent: str | None
     status: str | None
-    #: The full structured result. Null on a user turn, and null on an
-    #: assistant turn only if the stored payload no longer matches the current
-    #: response shape — in which case `content` still carries the prose.
+    #: The full structured result. Null on a user turn, null on an assistant
+    #: turn whose stored payload no longer matches the current response shape,
+    #: and null when `evidence_status` is `withheld`.
     response: AssistantResponse | None
+    #: Whether this turn's evidence is *still* authorised, re-checked against
+    #: the corpus at read time rather than trusted from the snapshot.
+    #:
+    #: A stored answer is a statement about the corpus as it was. Approval can
+    #: be withdrawn and versions superseded, and replaying an old card as
+    #: `answered` would present withdrawn material as a current AU Bank
+    #: answer. `withheld` means the turn is still in the transcript but its
+    #: answer is not being shown; `partially_withheld` means some claims were
+    #: dropped and the rest are still grounded.
+    evidence_status: EvidenceStatus = EvidenceStatus.NOT_APPLICABLE
+    #: How many claims were dropped. Reported rather than hidden so that a
+    #: shortened answer does not read as the whole of what was said.
+    withheld_claims: int = 0
 
 
 class ConversationDetail(AuraModel):

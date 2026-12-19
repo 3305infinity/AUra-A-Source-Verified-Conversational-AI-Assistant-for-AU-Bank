@@ -68,6 +68,8 @@ def _claim_to_read(claim: Claim) -> ClaimRead:
         citations=[_citation_to_read(c) for c in claim.citations],
         aspect=claim.aspect,
         verbatim=claim.verbatim,
+        continues_in_source=claim.continues_in_source,
+        continues_from_source=claim.continues_from_source,
         facts=[fact.raw for fact in claim.facts],
     )
 

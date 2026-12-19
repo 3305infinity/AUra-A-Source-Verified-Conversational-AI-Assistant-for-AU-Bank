@@ -49,6 +49,7 @@ from app.services.conversations.projections import (
 from app.services.conversations.projections import (
     message_to_read as _message_to_read,
 )
+from app.services.conversations.revalidation import revalidate_messages
 from app.services.conversations.turns import DEFAULT_TITLE, run_turn
 
 logger = get_logger(__name__)
@@ -126,6 +127,7 @@ async def get_conversation(
     conversation_id: uuid.UUID,
     user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_app_settings)],
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
 ) -> ConversationDetail:
@@ -133,9 +135,19 @@ async def get_conversation(
     conversation = await _load_or_404(repo, conversation_id, user.id)
     messages = await repo.list_messages(conversation.id, user.id, limit=limit, offset=offset)
     total = await repo.count_messages(conversation.id, user.id)
+    # Re-check evidence before replaying. A stored answer is a statement about
+    # the corpus as it was; approval can be withdrawn between the turn and the
+    # reload, and replaying the card unchanged would show withdrawn material
+    # as a current AU Bank answer.
+    rendered = await revalidate_messages(
+        session,
+        user.id,
+        [_message_to_read(message) for message in messages],
+        settings.effective_corpus_mode,
+    )
     return ConversationDetail(
         conversation=_conversation_to_read(conversation, total),
-        messages=[_message_to_read(message) for message in messages],
+        messages=rendered,
         total_messages=total,
         limit=limit,
         offset=offset,

@@ -1,6 +1,7 @@
 import { Calculator, Code2, Landmark } from 'lucide-react'
 
 import type { CalculationInputs, EmiResult, FdResult } from '@/lib/api/assistantTypes'
+import { formatIndianDecimal, formatRupees } from '@/lib/money'
 
 /**
  * An EMI or FD calculation returned by the backend.
@@ -8,10 +9,16 @@ import type { CalculationInputs, EmiResult, FdResult } from '@/lib/api/assistant
  * ## Every number here is a string, and that is deliberate
  *
  * The backend computes with `Decimal` and serialises to a JSON string. These
- * values are rendered exactly as received — not parsed, not re-rounded, not
- * run through `toLocaleString`. Converting `"10746.95"` to a JavaScript number
- * to format it would reintroduce binary floating point into a figure a user
- * may act on, and the backend has already decided the precision.
+ * values are never parsed, never re-rounded and never run through
+ * `toLocaleString`. Converting `"10746.95"` to a JavaScript number to format
+ * it would reintroduce binary floating point into a figure a user may act on,
+ * and the backend has already decided the precision.
+ *
+ * Digit grouping goes through `lib/money.ts`, which moves characters and does
+ * no arithmetic, so `₹50,00,000` and `5000000` are the same string with
+ * commas in it. `50,00,000` is how the figure is written in India, and an
+ * ungrouped seven-digit number is genuinely hard to read off a screen — but
+ * that is a presentation change only, and the digits are identical.
  *
  * ## Why `inferred_fields` is shown
  *
@@ -46,12 +53,16 @@ export function CalculationResult({
 
       {emi && (
         <>
-          <Headline label="EMI per month" value={emi.monthly_emi} />
+          <Headline label="EMI per month" value={formatRupees(emi.monthly_emi)} />
           <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
-            <Figure label="Principal" value={emi.principal} flagged={inferred.has('principal')} />
+            <Figure
+              label="Principal"
+              value={formatRupees(emi.principal)}
+              flagged={inferred.has('principal')}
+            />
             <Figure
               label="Rate"
-              value={`${emi.annual_rate_percent}% p.a.`}
+              value={`${formatIndianDecimal(emi.annual_rate_percent)}% p.a.`}
               flagged={inferred.has('annual_rate_percent')}
             />
             <Figure
@@ -59,20 +70,24 @@ export function CalculationResult({
               value={`${emi.tenure_months} months`}
               flagged={inferred.has('tenure_months')}
             />
-            <Figure label="Total repayment" value={emi.total_payment} />
-            <Figure label="Total interest" value={emi.total_interest} />
+            <Figure label="Total repayment" value={formatRupees(emi.total_payment)} />
+            <Figure label="Total interest" value={formatRupees(emi.total_interest)} />
           </dl>
         </>
       )}
 
       {fd && (
         <>
-          <Headline label="Maturity amount" value={fd.maturity_amount} />
+          <Headline label="Maturity amount" value={formatRupees(fd.maturity_amount)} />
           <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
-            <Figure label="Principal" value={fd.principal} flagged={inferred.has('principal')} />
+            <Figure
+              label="Principal"
+              value={formatRupees(fd.principal)}
+              flagged={inferred.has('principal')}
+            />
             <Figure
               label="Rate"
-              value={`${fd.annual_rate_percent}% p.a.`}
+              value={`${formatIndianDecimal(fd.annual_rate_percent)}% p.a.`}
               flagged={inferred.has('annual_rate_percent')}
             />
             <Figure
@@ -81,7 +96,7 @@ export function CalculationResult({
               flagged={inferred.has('tenure_months')}
             />
             <Figure label="Compounding" value={fd.compounding.replace(/_/g, ' ')} />
-            <Figure label="Interest earned" value={fd.interest_earned} />
+            <Figure label="Interest earned" value={formatRupees(fd.interest_earned)} />
           </dl>
         </>
       )}

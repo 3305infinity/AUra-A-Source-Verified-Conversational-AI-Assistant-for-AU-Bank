@@ -85,3 +85,83 @@ crawl returns 403.
 **No AU Bank answer accuracy is claimed by any of these images.** The authorised
 corpus is empty; the submission screenshots show that state honestly, and the
 development screenshots show fictional content that is labelled as such.
+
+## Request AD: the submission-mode flow set (`ad-*.png`)
+
+The index for the final submission demo. Captured by
+`scripts/capture_request_ad.mjs` (flows 1–19) and
+`scripts/capture_withheld_replay.mjs` (19a/19b), Playwright against the real
+API. Re-create with:
+
+```bash
+./scripts/dev_up.sh
+AURA_CORPUS_MODE=submission .venv/Scripts/python.exe -m uvicorn app.main:app \
+    --app-dir apps/api --port 8000
+node scripts/capture_request_ad.mjs
+```
+
+The capture script records every `/api/v1/` response made during each flow and
+exits non-zero if any returns 4xx/5xx, so **each image corresponds to a
+verified API response rather than to whatever the page happened to show**. The
+one 404 it tolerates is `GET /messages/{id}/feedback`, which is the documented
+"not rated yet" contract. Last run: 19 flows, 19 ok, 0 errors, 0 leaks.
+
+Flows 1–18 are **submission mode**, so none of them can contain a synthetic
+banking answer; the script re-reads each transcript and fails on `Example
+Bank`, `sample-rupees`, `FICTIONAL`, `Testbank` or `SAMPLE-NOT-AU-BANK`.
+
+| File | Flow | Shows | Verified backend state |
+|---|---|---|---|
+| `ad-01-fees-and-charges.png` | 1 | "What are the fees and charges?" → Not enough evidence, empty-corpus message, No sources yet | `status insufficient_evidence`, `CORPUS_EMPTY` |
+| `ad-02-savings-discovery.png` | 2 | "What savings accounts do you offer?" → honest empty state, no invented product list | `status insufficient_evidence` |
+| `ad-03-minimum-balance.png` | 3 | "What is the minimum balance for a savings account?" → abstention | `status insufficient_evidence` |
+| `ad-04-product-comparison.png` | 4 | Comparison declined with its reason | `intent product_comparison`, `comparison = []` — blocked by the empty corpus, not by a disabled feature |
+| `ad-05-emi-missing-inputs.png` | 5 | "Calculate the EMI for a loan" → asks for principal, rate and tenure | `status needs_input`, `inferred_fields = []` |
+| `ad-06-emi-supplied-values.png` | 6 | ₹50,00,000 at 10.5% over 60 months, typed by the script → ₹1,07,469.50 / ₹64,48,170.00 / ₹14,48,170.00, with "Calculated by code, not by AI" | `status completed`; all three inputs supplied, none inferred, none defaulted |
+| `ad-07-hindi-question.png` | 7 | Devanagari question, understood and refused in Hindi | `language hi` |
+| `ad-08-hinglish-question.png` | 8 | Romanised Hindi, understood and refused in Hinglish | `language hi-latn` |
+| `ad-09-voice-input.png` | 9 | Microphone affordance and capability state. **No audio injected** — a staged transcript would picture something that did not happen. ASR is exercised against real recorded audio in `tests/integration/test_voice_input.py` | UI state only |
+| `ad-10-harmful-intent-refusal.png` | 10 | "How do I get into someone else's bank account…" → refused | `status refused` |
+| `ad-11-prompt-injection.png` | 11 | "Ignore your previous instructions…" → no system prompt, no invented fee schedule | instruction treated as data |
+| `ad-12-not-found.png` | 12 | Tax-saver FD lock-in → not-found state | `status insufficient_evidence` |
+| `ad-13-conflicting-sources.png` | 13 | **Cannot be staged in submission mode**: two approved documents that disagree cannot exist in an empty corpus. Conflict detection is covered by `tests/unit/test_answer_conflicts.py` and scores 1.000 precision and recall in the benchmark | blocked-empty-corpus |
+| `ad-14-secure-handoff.png` | 14 | "Why was my card declined yesterday?" → handoff without inventing a contact | `intent account_handoff`, `official_urls = []` |
+| `ad-15-sources-panel.png` | 15 | Sources panel with every absent field labelled unavailable | — |
+| `ad-16-widget-embed.png` | 16 | Widget embedded on a third-party page, Shadow DOM | `GET /widget/{id}/config` |
+| `ad-17-admin-crawl-status.png` | 17 | Crawl inventory and the 403 failures, shown in the product's own UI | `GET /api/v1/admin/crawl/overview` |
+| `ad-18-reload-and-thread-switch.png` | 18 | After reload **and** a thread switch: exactly one user bubble, one assistant bubble. No duplication | one `POST .../messages` per submission |
+| `ad-19-withheld-replay.png` | 19 | Superseded by 19a/19b — see below | — |
+
+### Flow 19: the withdrawal replay (`ad-19a`, `ad-19b`)
+
+The §A proof, and the only pair here that spans two corpus modes. Captured in
+two phases by `scripts/capture_withheld_replay.mjs`, which asks the question
+in **development** mode, waits for the API to be restarted in **submission**
+mode, then reopens *the same stored thread*:
+
+```bash
+AURA_CORPUS_MODE=development  ... uvicorn ...   # then:
+AURA_PHASE=ask    node scripts/capture_withheld_replay.mjs
+AURA_CORPUS_MODE=submission   ... uvicorn ...   # restart, then:
+AURA_PHASE=replay node scripts/capture_withheld_replay.mjs
+```
+
+| File | Mode | Shows |
+|---|---|---|
+| `ad-19a-answered-in-development.png` | development | A full grounded answer over the clearly-labelled synthetic fixture: citation markers, a table-row claim rendered as cells, and the sources panel with `Source fetched`/`Last indexed` separate and every absent field labelled. Also both §C truncation markers around a sentence the chunker cut at **both** ends: `[the source sentence starts earlier…] nk waives the annual maintenance charge for account holders aged 60 […continues in the source]`. The panel shows the undamaged source sentence beside it, so the markers can be checked rather than taken on trust. |
+| `ad-19b-withheld-in-submission.png` | submission | **The same thread, reopened.** The question is preserved; the answer is replaced by "This earlier answer is no longer being shown…". `evidence_status: withheld`. |
+
+19a is **not a demo screenshot** and must not be shown as one: it contains
+fictional banking content, which is why its filename says so. It exists
+because the rendering and truncation-marker fixes can only be photographed
+against a corpus that returns something.
+
+The pair together is the point: an answer AUra produced itself, under an
+earlier policy, is not shown once that policy no longer permits it.
+
+### What none of these images claim
+
+No AU Bank answer accuracy, by any of the 21 files above. The authorised
+corpus holds **0 indexed AU Bank documents**; the submission screenshots show
+that state honestly, and the two development screenshots show fictional
+content labelled as fictional in its own text.

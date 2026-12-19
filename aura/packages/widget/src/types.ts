@@ -90,6 +90,21 @@ export interface AuraClaim {
   citations: AuraCitation[];
   aspect: string | null;
   verbatim: boolean;
+  /**
+   * True when the quoted sentence stops mid-way: it spanned a chunk boundary
+   * and only the retrieved part is here.
+   *
+   * Optional because an older API will not send it, and because the widget is
+   * embedded on third-party pages that may be pinned to an older version for
+   * a long time. Show an indicator when it is true; never complete the
+   * sentence.
+   */
+  continues_in_source?: boolean;
+  /**
+   * True when the quoted sentence starts mid-way, for the same reason at the
+   * other end of the chunk. Optional on the same terms.
+   */
+  continues_from_source?: boolean;
 }
 
 export interface AuraConflict {

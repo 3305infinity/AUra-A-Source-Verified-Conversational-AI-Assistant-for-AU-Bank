@@ -280,4 +280,60 @@ describe('conversation decoders', () => {
 
     expect(message.response?.emi?.monthly_emi).toBe('10746.95')
   })
+
+  describe('evidence status', () => {
+    const base = {
+      id: 'm3',
+      role: 'assistant' as const,
+      content: 'A',
+      created_at: '2026-12-18T09:00:01Z',
+      intent: 'faq',
+      status: 'completed',
+      response: null,
+    }
+
+    it('reads the four known statuses', () => {
+      for (const status of [
+        'not_applicable',
+        'supported',
+        'partially_withheld',
+        'withheld',
+      ] as const) {
+        expect(
+          decodeConversationMessage({ ...base, evidence_status: status }).evidence_status,
+        ).toBe(status)
+      }
+    })
+
+    it('treats a missing field as not_applicable', () => {
+      // An older server that never ran the check. Nothing is known to be
+      // wrong with the turn, so nothing is claimed about it.
+      expect(decodeConversationMessage(base).evidence_status).toBe('not_applicable')
+      expect(decodeConversationMessage(base).withheld_claims).toBe(0)
+    })
+
+    it('falls back to withheld on a status it does not recognise', () => {
+      // The one place a decoder does not treat an unknown value as "carry
+      // on". A status this build has never heard of was added by a newer
+      // server to describe some further reason an answer cannot be stood
+      // behind; guessing `supported` would render exactly the card the
+      // server was trying to stop. Withholding one we could have shown is
+      // the cheaper mistake.
+      expect(
+        decodeConversationMessage({ ...base, evidence_status: 'superseded' }).evidence_status,
+      ).toBe('withheld')
+      expect(
+        decodeConversationMessage({ ...base, evidence_status: 7 }).evidence_status,
+      ).toBe('withheld')
+    })
+
+    it('ignores a non-numeric withheld count rather than throwing', () => {
+      expect(
+        decodeConversationMessage({ ...base, withheld_claims: 'two' }).withheld_claims,
+      ).toBe(0)
+      expect(
+        decodeConversationMessage({ ...base, withheld_claims: 3 }).withheld_claims,
+      ).toBe(3)
+    })
+  })
 })

@@ -48,6 +48,7 @@ from app.services.assistant.history import HistoryTurn, TurnRole
 from app.services.assistant.service import AssistantRequest, AssistantService
 from app.services.assistant.state import CalculationInputs
 from app.services.conversations.projections import conversation_to_read, message_to_read
+from app.services.conversations.revalidation import revalidate_messages
 
 logger = get_logger(__name__)
 
@@ -129,13 +130,23 @@ async def run_turn(
         assistant_turn = next((m for m in existing if m.role is MessageRole.ASSISTANT), None)
         if user_turn is not None and assistant_turn is not None:
             logger.info("conversation_message_replayed", conversation_id=str(conversation.id))
+            # A retry replays a *stored* turn, so it gets the same evidence
+            # re-check a thread reload gets. Without it, a client that retried
+            # after approval was withdrawn would be handed the withdrawn
+            # answer as though it had just been produced.
+            replayed_user, replayed_assistant = await revalidate_messages(
+                session,
+                corpus_owner_id or user.id,
+                [message_to_read(user_turn), message_to_read(assistant_turn)],
+                settings.effective_corpus_mode,
+            )
             return TurnOutcome(
                 turn=MessageTurnRead(
                     conversation=conversation_to_read(
                         conversation, await repo.count_messages(conversation.id, user.id)
                     ),
-                    user_message=message_to_read(user_turn),
-                    assistant_message=message_to_read(assistant_turn),
+                    user_message=replayed_user,
+                    assistant_message=replayed_assistant,
                     idempotent_replay=True,
                 ),
                 replayed=True,
@@ -238,10 +249,21 @@ async def run_turn(
     await session.refresh(conversation)
 
     count = await repo.count_messages(conversation.id, user.id)
+    # A freshly produced answer is grounded by construction, so this normally
+    # returns `supported` unchanged. It runs anyway, because the alternative
+    # is that `evidence_status` means something different on the POST response
+    # than on the reload of the same turn, and a client would have to know
+    # which one it was looking at.
+    fresh_user, fresh_assistant = await revalidate_messages(
+        session,
+        corpus_owner_id or user.id,
+        [message_to_read(user_message), message_to_read(assistant_message)],
+        settings.effective_corpus_mode,
+    )
     turn = MessageTurnRead(
         conversation=conversation_to_read(conversation, count),
-        user_message=message_to_read(user_message),
-        assistant_message=message_to_read(assistant_message),
+        user_message=fresh_user,
+        assistant_message=fresh_assistant,
         idempotent_replay=False,
     )
 

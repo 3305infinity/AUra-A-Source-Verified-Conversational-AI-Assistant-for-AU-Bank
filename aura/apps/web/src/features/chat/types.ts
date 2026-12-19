@@ -1,4 +1,5 @@
 import type { AssistantResponse, CalculationInputsWrite } from '@/lib/api/assistantTypes'
+import type { EvidenceStatus } from '@/lib/api/conversationTypes'
 import type { Language } from '@/lib/api/types'
 import type { AuraApiError } from '@/lib/api/errors'
 
@@ -49,6 +50,20 @@ export interface AssistantMessage {
    * second answer to one question.
    */
   clientMessageId: string | null
+  /**
+   * What the server found when it re-checked this turn's evidence.
+   *
+   * A stored answer asserts something about the corpus as it was. The server
+   * re-runs the visibility rule on every read, so an answer whose source has
+   * since lost approval comes back `withheld` with no `response` — and must
+   * be drawn as a withdrawn turn, not as an answer with nothing in it.
+   *
+   * Defaults to `not_applicable` on a turn that has not been through the
+   * check, which is every optimistic placeholder.
+   */
+  evidenceStatus: EvidenceStatus
+  /** How many claims the re-check dropped. Shown, never silently absorbed. */
+  withheldClaims: number
 }
 
 export type ChatMessage = UserMessage | AssistantMessage

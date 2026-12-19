@@ -62,6 +62,7 @@ from app.services.answers.entailment import check_entailment
 from app.services.answers.grounding import verify_claim
 from app.services.answers.language import detect_language
 from app.services.answers.messages import MessageKey, for_language
+from app.services.answers.presentation import layout_claims
 from app.services.answers.providers.disabled import DISABLED_MESSAGE
 from app.services.answers.providers.factory import get_answer_provider
 from app.services.answers.sanitise import (
@@ -614,19 +615,28 @@ class AnswerService:
 
     @staticmethod
     def _compose(claims: tuple[Claim, ...], outstanding: tuple[str, ...]) -> str:
-        """Join verified claims, then state plainly what is missing.
+        """Lay verified claims out, then state plainly what is missing.
 
-        The outstanding sentence is appended rather than woven in, so the
-        boundary between what the documents say and what they do not is
-        visible at a glance.
+        Claims used to be joined with a single space. That works for prose and
+        destroys everything else: the extractive provider quotes whatever the
+        document says, and a schedule of charges says it in a table, so two
+        Markdown rows ran together on one line into something that parsed as
+        neither a table nor a sentence. `layout_claims` separates them into
+        blocks without altering a character -- see `presentation.py` for why
+        reformatting them instead would make `verbatim` untrue.
+
+        The outstanding sentence is appended as its own paragraph rather than
+        woven in, so the boundary between what the documents say and what they
+        do not is visible at a glance.
         """
-        body = " ".join(claim.text.strip() for claim in claims)
+        body = layout_claims([claim.text for claim in claims])
         if outstanding:
             missing = ", ".join(outstanding)
-            body += (
-                f" The retrieved documents did not establish {missing}; "
+            sentence = (
+                f"The retrieved documents did not establish {missing}; "
                 "this has not been inferred."
             )
+            body = f"{body}\n\n{sentence}" if body else sentence
         return body
 
     def _refusal(

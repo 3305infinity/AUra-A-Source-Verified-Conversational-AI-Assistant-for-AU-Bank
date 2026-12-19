@@ -201,6 +201,7 @@ button {
 
 .claims { margin: 8px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .claim__text { margin: 0; font-size: 14px; }
+.claim__continues { color: #6b6676; font-size: 12px; white-space: nowrap; }
 .cites { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
 .cites__label { color: var(--aura-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
 .cite a { color: var(--aura-accent); text-decoration: underline; }

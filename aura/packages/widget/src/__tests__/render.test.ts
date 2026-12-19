@@ -107,6 +107,106 @@ describe('abstention, conflicts and limitations', () => {
     expect(root.querySelector('.claims')).toBeNull();
   });
 
+  it('says a quote continues in the source without finishing it', async () => {
+    // The sentence spanned a chunk boundary, so only this much was
+    // retrieved. The widget is embedded on third-party pages; a completed
+    // sentence here would be invented bank wording published under a
+    // citation on somebody else's site.
+    const severed = 'Eligibility for an Everyday Savings account requires the applicant to';
+    api.restore();
+    api = mockApi({
+      assistant: answer({
+        answer: {
+          state: 'answered',
+          text: severed,
+          language: 'en',
+          claims: [
+            {
+              text: severed,
+              citations: [],
+              aspect: null,
+              verbatim: true,
+              continues_in_source: true,
+            },
+          ],
+          conflicts: [],
+          unanswered_aspects: [],
+          limitations: [],
+        },
+      }),
+    });
+
+    const root = await ask();
+
+    const claim = root.querySelector('.claim__text');
+    expect(claim?.textContent).toContain(severed);
+    expect(root.querySelector('.claim__continues')).not.toBeNull();
+    // The quoted words are untouched; only the marker was appended.
+    expect(claim?.textContent).toBe(`${severed} […continues in the source]`);
+  });
+
+  it('says a quote started earlier without supplying its opening', async () => {
+    // The back half of "Example Bank waives…", with the head left in the
+    // previous chunk. Same rule as the tail: mark it, never fill it in.
+    const headless = 'nk waives the annual maintenance charge for holders aged 60.';
+    api.restore();
+    api = mockApi({
+      assistant: answer({
+        answer: {
+          state: 'answered',
+          text: headless,
+          language: 'en',
+          claims: [
+            {
+              text: headless,
+              citations: [],
+              aspect: null,
+              verbatim: true,
+              continues_from_source: true,
+            },
+          ],
+          conflicts: [],
+          unanswered_aspects: [],
+          limitations: [],
+        },
+      }),
+    });
+
+    const root = await ask();
+
+    const claim = root.querySelector('.claim__text');
+    expect(root.querySelector('.claim__continues')).not.toBeNull();
+    expect(claim?.textContent).toBe(`[the source sentence starts earlier…] ${headless}`);
+  });
+
+  it('shows no continuation marker on a complete sentence', async () => {
+    api.restore();
+    api = mockApi({
+      assistant: answer({
+        answer: {
+          state: 'answered',
+          text: 'The annual fee is 199 rupees.',
+          language: 'en',
+          claims: [
+            {
+              text: 'The annual fee is 199 rupees.',
+              citations: [],
+              aspect: null,
+              verbatim: true,
+            },
+          ],
+          conflicts: [],
+          unanswered_aspects: [],
+          limitations: [],
+        },
+      }),
+    });
+
+    const root = await ask();
+
+    expect(root.querySelector('.claim__continues')).toBeNull();
+  });
+
   it('shows a conflict warning when sources disagree', async () => {
     api.restore();
     api = mockApi({

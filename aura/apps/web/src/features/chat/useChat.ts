@@ -151,6 +151,8 @@ function toChatMessages(stored: ConversationMessage[], language: Language): Chat
       question: lastQuestion,
       calculation: null,
       clientMessageId: null,
+      evidenceStatus: message.evidence_status,
+      withheldClaims: message.withheld_claims,
     }
   })
 }
@@ -366,6 +368,12 @@ export function useChat(language: Language): UseChatResult {
                 text: turn.assistant_message.content,
                 error: null,
                 clientMessageId: null,
+                // The POST response has been through the same evidence
+                // re-check a reload runs, so a turn whose source lost
+                // approval mid-flight is drawn as withdrawn immediately
+                // rather than only after the next reload.
+                evidenceStatus: turn.assistant_message.evidence_status,
+                withheldClaims: turn.assistant_message.withheld_claims,
               }
             }
             return message
@@ -412,6 +420,8 @@ export function useChat(language: Language): UseChatResult {
         question,
         calculation,
         clientMessageId,
+        evidenceStatus: 'not_applicable',
+        withheldClaims: 0,
       }
       setMessages((current) => [...current, user, placeholder])
       return { userId, assistantId, clientMessageId }
@@ -503,6 +513,10 @@ export function useChat(language: Language): UseChatResult {
         status: 'pending',
         error: null,
         response: null,
+        // Cleared with the response it described. Leaving a stale `withheld`
+        // here would draw the in-flight retry as a withdrawn answer.
+        evidenceStatus: 'not_applicable',
+        withheldClaims: 0,
       }))
       void run(
         activeId,

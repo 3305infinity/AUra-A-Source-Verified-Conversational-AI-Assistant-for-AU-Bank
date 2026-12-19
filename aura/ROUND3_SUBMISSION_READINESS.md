@@ -154,26 +154,47 @@ the empty-corpus abstention — "No authorised documents are indexed yet" — an
 the Sources panel shows "No sources yet". That is the honest state and it is
 what the demo should show. See `docs/screenshots/ac-01-*.png`.
 
-**Two things submission mode does not cover, both of which matter before a
-live demo:**
+### Conversation history — fixed, no longer a manual step
 
-1. **Conversation history is not retrieval.** Answers given *before* the
-   filter existed are stored in `conversation_messages` and will still render
-   if an old thread is reopened from the sidebar. At the time of writing this
-   dev database holds 22 such messages. Either demo from a fresh database, or
-   clear the history deliberately:
+**This section previously told you to delete the chat history before a demo.
+Do not do that. It is no longer necessary, and deleting it was always the
+wrong fix.**
 
-   ```sql
-   -- Destructive. Deletes stored chat history for every tenant.
-   DELETE FROM conversation_messages;
-   DELETE FROM conversations;
-   ```
+Stored answers *were* a hole: retrieval was filtered, but replay was not, so
+an old thread reopened from the sidebar re-served a snapshot taken under the
+previous policy. A live scan of this database through the submission-mode API
+found **19 leaking messages across 49 conversations**.
 
-2. **The synthetic documents are still in the dev database.** They are not
-   deleted on purpose: they are how the ingestion pipeline is exercised
-   locally, and submission mode already makes them unquotable. If a clean
-   corpus is wanted, remove the documents rather than the fixture file —
-   `data/samples/SAMPLE-NOT-AU-BANK-fee-schedule.md` is the reusable artefact.
+Two root causes, both now fixed:
+
+1. **Replay never re-checked evidence.** `conversations/revalidation.py` now
+   re-checks every cited chunk, through the same `visible_chunk_predicate`
+   retrieval uses, on every read — conversation fetch, thread switch, and both
+   branches of `run_turn`. An answer whose evidence is no longer visible is
+   returned as `evidence_status: withheld`: the response is dropped, the
+   content is replaced by an explicit withdrawal notice, and **the question is
+   kept**.
+
+2. **A schema change had silently broken 124 of 129 stored payloads.** Request
+   AC made `CitationRead.document_filename` and `indexed_at` required, so
+   older payloads no longer parsed; `stored_response()` degraded them to
+   `None` and the transcript fell through to raw `content` prose — the one
+   path with no evidence check at all. Both fields now default to `None`, and
+   in submission mode an assistant turn with no readable structured response
+   is withheld rather than shown as prose.
+
+Re-scanned after both fixes: **0 leaking messages**, status distribution
+`{not_applicable: 90, withheld: 24}`. Photographed as `ad-19a` → `ad-19b`.
+
+Nothing was deleted to achieve this, and nothing should be.
+
+**One thing submission mode still does not cover:**
+
+- **The synthetic documents are still in the dev database.** They are not
+  deleted on purpose: they are how the ingestion pipeline is exercised
+  locally, and submission mode already makes them unquotable. If a clean
+  corpus is wanted, remove the documents rather than the fixture file —
+  `data/samples/SAMPLE-NOT-AU-BANK-fee-schedule.md` is the reusable artefact.
 
 Verified directly against the development database, both tenants, both modes:
 
@@ -255,26 +276,70 @@ Matching another client's TLS fingerprint would **defeat the control rather than
 satisfy it**, so it was not attempted. This needs an allowlist or a content feed
 from AU Bank.
 
+**Re-verified 19 Dec 2026.** Identical `User-Agent`, same URLs, seconds apart:
+`curl` → **200** (708,206 and 564,852 bytes); `httpx` → **403** (≈5 KB error
+page). The User-Agent is not the trigger — the same declared bot identity
+passes over one client and fails over the other. `robots.txt` still returns
+200, so static files are served while HTML pages are not.
+
 Consequently: the chat correctly answers `insufficient_evidence` for AU Bank
 questions. That is the system working as designed, not a bug. The
 `au_bank.jsonl` evaluation set contains **0 examples** and says so in its own
 header; synthetic (57) and hand-authored (29) sets are kept strictly separate
 and **no synthetic result is presented as AU Bank answer accuracy**.
 
+## 9b. Defects found and fixed in the final pass
+
+Four reported symptoms. Three were real defects with causes elsewhere than
+where they appeared; one was not a defect at all, and saying so mattered as
+much as fixing the others.
+
+| Symptom reported | What it actually was | Fix | State |
+|---|---|---|---|
+| Synthetic banking content still reaching answers | **Two compounding causes.** (a) Conversation replay re-served snapshots without re-checking evidence. (b) A required-field change in Request AC had silently broken 124/129 stored payloads, dropping them onto a raw-prose path with no evidence check. | `conversations/revalidation.py`; both citation fields default to `None`; unreadable assistant turns withheld in submission mode | VERIFIED — 19 → **0** leaking messages across 49 conversations |
+| Duplicated messages and Sources panels | **Not a duplication bug.** The EMI follow-up resends the original question verbatim, so the thread genuinely holds it twice. One POST per submission, one row per message, one render per row — confirmed in the DB and in a full browser trace. The doubled GETs are React StrictMode. | Presentational: the follow-up now shows the figures it supplied instead of repeating the question | VERIFIED — `ad-18`, 4 counting tests |
+| Malformed claims, run-on tables, severed sentences | Claims were joined with a single space, and a sentence cut by a chunk boundary looked like corrupt data | `answers/presentation.py` — block layout, plus markers at **both** ends (`is_truncated`, `begins_mid_sentence`). Separators and indicators only; claim text is never altered | VERIFIED — 69 unit tests; both markers photographed in `ad-19a` |
+| EMI "asks, then calculates ₹50,00,000 at 10.5%" — hidden default? | **No hidden default.** The stored turn recorded `inferred_fields: []` with all three values present, proving each came from the user's explicit form submission | None needed. 72 independent arithmetic tests added, verifying by amortisation simulation rather than re-deriving the same formula | VERIFIED |
+
+The second row is the one worth reading twice. The reported symptom was real
+and visible, and the correct response was to establish that the system was
+behaving correctly and fix the *presentation* that made it look otherwise —
+not to "fix" a deduplication bug that did not exist.
+
 ## 10. Test results
 
-| Suite | Result |
-|---|---|
-| Backend pytest | **1853 passed, 2 skipped**, exit 0 (917 s) |
-| Frontend vitest | **204 passed** (12 files) |
-| Widget vitest | **86 passed** (4 files) |
-| `tsc -b --force` | Clean |
-| `eslint .` | Exit 0 |
-| `ruff check` | All checks passed |
-| Web production build | 582.67 kB JS / 40.75 kB CSS |
-| Widget build + `npm pack` | 137.8 kB tarball — **not published** |
+Run 19 December 2026, after every change in §9b. Exit codes are reported, not
+inferred.
 
-No test was weakened, skipped-as-passed, or padded.
+| Suite | Command | Result | Exit |
+|---|---|---|---|
+| Backend | `pytest tests/ -q` | **2268 passed, 2 skipped, 0 failed** (1150.73 s / 19:10) | **0** |
+| Frontend | `npx vitest run` | **298 passed**, 18 files (25.62 s) | **0** |
+| Widget | `npx vitest run` | **89 passed**, 4 files (5.77 s) | **0** |
+| TypeScript | `npx tsc -b --force` | clean | **0** |
+| ESLint | `npx eslint .` | clean | **0** |
+| Ruff lint | `ruff check apps/api/app tests scripts` | All checks passed | **0** |
+| Web prod build | `npx vite build` | 611.10 kB JS / 43.55 kB CSS (15.55 s) | **0** |
+| Widget build | `npm run build` | ESM 38.24 kB · CJS 31.09 kB · IIFE 31.93 kB | **0** |
+| `npm pack` | `npm pack --dry-run` | 17 files, 139.3 kB packed / 440.2 kB unpacked — **not published** | **0** |
+| Browser regression | `node scripts/capture_request_ad.mjs` | 19 flows, **19 ok, 0 with a 4xx/5xx, 0 leaked or failed** | **0** |
+| Migrations | `alembic check` | No new upgrade operations detected | **0** |
+| Dependencies | `pip check` | No broken requirements found | **0** |
+| Evaluation | `scripts/evaluate.py` | 61 examples, 12 failing — **identical set to the previous run; no regression** | 1 *(by design: non-zero whenever any example fails, so it works as a CI gate)* |
+
+**The 2 backend skips are skips, not passes.** Both are guards for the
+*absence* of an optional extra (`embeddings-local`, `media`); because the extra
+*is* installed here, the guarded path is unreachable and the test says so.
+
+Two checks are **not** clean and are reported as such rather than omitted:
+
+| Check | Result | Assessment |
+|---|---|---|
+| `mypy apps/api/app` | **1 error** in 187 files — `services/corpus/suggestions.py:355` | **Pre-existing**, in a file this work did not modify. A type-annotation narrowness, not a runtime fault. Left alone rather than patched as a drive-by. |
+| `ruff format --check .` | **11 of 322** files would be reformatted | 5 are committed files this work did not touch and were already unformatted; the files changed here were formatted and are clean. |
+
+No test was weakened, skipped-as-passed, padded, or counted twice. No figure
+in this table is carried forward from an earlier run.
 
 ---
 

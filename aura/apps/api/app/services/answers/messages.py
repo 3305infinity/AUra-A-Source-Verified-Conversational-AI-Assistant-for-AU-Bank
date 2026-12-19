@@ -71,6 +71,14 @@ class MessageKey(str, enum.Enum):
     #: documents" is a setup state, and telling a user the corpus does not
     #: cover their question implies there is a corpus.
     CORPUS_EMPTY = "corpus_empty"
+    #: A *stored* answer whose evidence is no longer authorised. Not an
+    #: abstention — nothing was asked. It is what a transcript says in place
+    #: of an answer that was shown once and can no longer be stood behind,
+    #: because approval was withdrawn, a version was superseded, or the
+    #: deployment moved to submission mode. The turn is kept and labelled
+    #: rather than deleted: the record of what was said is the point of a
+    #: banking transcript.
+    EVIDENCE_WITHDRAWN = "evidence_withdrawn"
     #: Something related was retrieved and none of it clearly answers.
     EVIDENCE_TOO_WEAK = "evidence_too_weak"
     #: Raised when the documents are in one language and the user asked in
@@ -322,6 +330,25 @@ _MESSAGES: dict[MessageKey, _Message] = {
             "dene ke liye kuch bhi nahi hai. Yeh setup ki state hai, AU Bank ke "
             "baare mein jawaab nahi. Approved sources index hone ke baad aise "
             "sawaalon ka jawaab unhi se, citation ke saath, diya jaayega."
+        ),
+    ),
+    MessageKey.EVIDENCE_WITHDRAWN: _Message(
+        en=(
+            "This earlier answer is no longer being shown. The documents it "
+            "cited are not in the authorised corpus any more, so AUra cannot "
+            "stand behind it. The question is kept here; the answer is not an "
+            "AU Bank statement and should not be relied on."
+        ),
+        hi=(
+            "यह पुराना उत्तर अब नहीं दिखाया जा रहा है। इसमें उद्धृत दस्तावेज़ अब अधिकृत "
+            "संग्रह में नहीं हैं, इसलिए AUra इसकी पुष्टि नहीं कर सकता। प्रश्न यहाँ सुरक्षित "
+            "है; उत्तर AU Bank का कथन नहीं है और उस पर भरोसा नहीं करना चाहिए।"
+        ),
+        hi_latn=(
+            "Yeh purana jawaab ab nahi dikhaya ja raha hai. Isme cite kiye gaye "
+            "documents ab authorised corpus mein nahi hain, isliye AUra iski "
+            "pushti nahi kar sakta. Sawaal yahan surakshit hai; jawaab AU Bank "
+            "ka statement nahi hai aur us par bharosa nahi karna chahiye."
         ),
     ),
     MessageKey.EVIDENCE_TOO_WEAK: _Message(

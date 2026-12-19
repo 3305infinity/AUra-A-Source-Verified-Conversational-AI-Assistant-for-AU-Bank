@@ -93,7 +93,20 @@ function renderClaims(claims: AuraClaim[], language: string): HTMLElement | null
   const list = el('ul', 'claims');
   for (const claim of claims) {
     const item = el('li', 'claim');
-    item.append(el('p', 'claim__text', claim.text));
+    const text = el('p', 'claim__text', claim.text);
+    if (claim.continues_from_source === true) {
+      // The retrieved span begins part-way through the source sentence, so
+      // its opening words are missing. Said, never supplied, for the same
+      // reason as the tail below.
+      text.prepend(el('span', 'claim__continues', '[the source sentence starts earlier…] '));
+    }
+    if (claim.continues_in_source === true) {
+      // The source sentence runs on past what was retrieved. Said, never
+      // finished: completing it here would be the widget inventing bank
+      // wording and showing it under a citation.
+      text.append(el('span', 'claim__continues', ' […continues in the source]'));
+    }
+    item.append(text);
     const cites = renderCitations(claim.citations, language);
     if (cites) item.append(cites);
     list.append(item);

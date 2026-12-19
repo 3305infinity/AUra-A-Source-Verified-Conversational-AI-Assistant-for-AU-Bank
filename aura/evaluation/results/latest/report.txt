@@ -2,7 +2,7 @@
 AURA EVALUATION REPORT - RESULTS ARE SEPARATED BY PROVENANCE
 ==============================================================================
 Dataset:    v1 (61 examples)
-Run at:     2026-12-18T15:21:54+00:00
+Run at:     2026-12-19T16:00:41+00:00
 Config:     provider=extractive, embeddings=bge_m3, top_k=10, similarity floor removed
 Bedrock:    NOT RUN - answer_provider is 'extractive', which calls no model
 
@@ -41,9 +41,9 @@ that AUra answers AU Bank questions correctly.
 
     Retrieval (mean over examples with known relevant passages)
       citation_precision                 0.640
-      mrr                                0.853
-      ndcg_at_10                         0.867
-      ndcg_at_5                          0.867
+      mrr                                0.841
+      ndcg_at_10                         0.858
+      ndcg_at_5                          0.858
       recall_at_10                       0.907
       recall_at_5                        0.907
 
