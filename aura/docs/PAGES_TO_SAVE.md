@@ -164,12 +164,63 @@ accident will surface there instead of quietly entering the corpus.
 |---|---|---|---|
 | [ ] | 49 | <https://www.au.bank.in/terms-and-conditions> | `49-terms-and-conditions.pdf` |
 
-## Effective dates
+## Effective dates — `effective_dates.csv`
 
-`build_manifest.py` writes `effective_date` **empty** for every row. That is
-deliberate: the inventory's `last_modified` is a sitemap hint about the page,
-not a date the bank stated on the document, and AUra must never show an
-inferred date as though the source carried one. If a saved document states an
-effective date in its own text, fill that row's `effective_date` in
-`manifest.csv` by hand before importing. Otherwise leave it blank and the UI
-will label it "not available".
+`build_manifest.py` never derives `effective_date`. The inventory's
+`last_modified` is a sitemap hint about the page, not a date the bank stated on
+the document, and AUra must never show an inferred date as though the source
+carried one.
+
+Dates go in **`<pack>/effective_dates.csv`**, not in `manifest.csv`:
+
+```csv
+file,effective_date
+# 01: "W.e.f 5th Apr 2026, the service fees on your AU a/c have been revised."
+01-service-fee-schedule-of-charges.pdf,2026-04-05
+```
+
+The manifest is rewritten from scratch on every run, so a date typed into it
+directly is blanked the next time the script runs — which happened. A `#` line
+records the sentence the date was read from, so the claim can be checked later
+without reopening the PDF. A file with no row keeps a blank date and the UI
+labels it "not available".
+
+## Extra PDFs the pages link to — `extras.csv`
+
+Several fee pages carry no figures at all. `/service-fee`, for example, is a
+wrapper: the amounts live in a PDF behind "Download PDF for all Savings Account
+service fees and charges". Printing the page captures the navigation and none
+of the data.
+
+Save that PDF too and declare it in **`<pack>/extras.csv`**:
+
+```csv
+file,url,parent_page,title
+sa-schedule-of-charges.pdf,https://www.au.bank.in/documents/....pdf,https://www.au.bank.in/service-fee,Savings Account schedule of charges
+```
+
+* `file` — the saved filename. No `NN-` prefix: an extra is matched by name,
+  not by a number in the issued list.
+* `url` — **the PDF's own URL**, copied from the link (right-click → Copy link
+  address). This becomes the citation AUra shows, so it must be the document's
+  address and not the page that linked to it.
+* `parent_page` — the listed page you found it on. Recorded in the approval
+  reason so the provenance survives.
+* `title` — what the link called it. Left blank, the filename is used; nothing
+  is invented.
+
+Then:
+
+```bash
+python scripts/build_manifest.py          # checks the domains, writes the manifest
+python scripts/register_extras.py --dry-run
+python scripts/register_extras.py         # register + approve the PDF URLs
+python scripts/import_corpus.py --pack ... --manifest ...
+```
+
+Every extra URL is checked against `config/approved_sources.yaml`, the same
+allowlist the crawler obeys. A URL on a domain that is not listed there is
+**left out of the manifest and reported**, and neither script will register it.
+Adding a domain — an asset or CDN host, say — is a person's decision, taken
+once and written into that file with a note; it is not something a script does
+to make its own import succeed.

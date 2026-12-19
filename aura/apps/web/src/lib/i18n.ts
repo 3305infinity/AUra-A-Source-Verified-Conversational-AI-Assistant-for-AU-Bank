@@ -77,6 +77,8 @@ export interface Strings {
   hideArchived: string
   noArchivedConversations: string
   rename: string
+  /** Archives every active thread. Not a delete -- see the sidebar comment. */
+  archiveAll: string
   archive: string
   restore: string
   deleteForever: string
@@ -169,6 +171,7 @@ const en: Strings = {
   hideArchived: 'Show active',
   noArchivedConversations: 'Nothing archived.',
   rename: 'Rename',
+  archiveAll: 'Archive all conversations',
   archive: 'Archive',
   restore: 'Restore',
   deleteForever: 'Delete permanently',
@@ -251,6 +254,7 @@ const hi: Strings = {
   hideArchived: 'सक्रिय दिखाएँ',
   noArchivedConversations: 'कुछ भी संग्रहीत नहीं।',
   rename: 'नाम बदलें',
+  archiveAll: 'सभी बातचीत संग्रह करें',
   archive: 'संग्रह करें',
   restore: 'वापस लाएँ',
   deleteForever: 'स्थायी रूप से हटाएँ',
@@ -333,6 +337,7 @@ const hinglish: Strings = {
   hideArchived: 'Active dikhayein',
   noArchivedConversations: 'Kuch bhi archived nahi hai.',
   rename: 'Naam badlein',
+  archiveAll: 'Saari conversations archive karein',
   archive: 'Archive karein',
   restore: 'Wapas layein',
   deleteForever: 'Permanently delete karein',

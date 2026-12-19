@@ -81,6 +81,8 @@ export interface UseChatResult {
   startConversation: () => void
   renameConversation: (id: string, title: string) => Promise<void>
   archiveConversation: (id: string) => Promise<void>
+  /** Archives every active thread, one call each. Never deletes. */
+  archiveAllConversations: () => Promise<void>
   restoreConversation: (id: string) => Promise<void>
   /** Permanent, and it takes every message with it. */
   deleteConversation: (id: string) => Promise<void>
@@ -181,6 +183,16 @@ export function useChat(language: Language): UseChatResult {
 
   const abortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
+  /**
+   * The current list, readable without making it a dependency.
+   *
+   * `archiveAllConversations` walks the threads one at a time and each call
+   * updates the list it is walking. Closing over the state value would make
+   * the callback change on every write, and reading a stale copy would archive
+   * rows that are already gone.
+   */
+  const summariesRef = useRef<ConversationSummary[]>([])
+  summariesRef.current = summaries
   /**
    * Which thread's messages are currently in `messages`.
    *
@@ -599,6 +611,25 @@ export function useChat(language: Language): UseChatResult {
     (id: string) => setArchived(id, true),
     [setArchived],
   )
+
+  const archiveAllConversations = useCallback(async () => {
+    // The API has no bulk endpoint, deliberately: there is no request in this
+    // system that can affect every row of a collection at once. So this is
+    // what it says it is -- the same per-conversation call, repeated, one at a
+    // time rather than in parallel so a failure stops instead of firing a
+    // burst of writes nobody asked to retry.
+    //
+    // It archives. It never deletes: an archived thread is still readable and
+    // restorable, and clearing a demo screen must not be a way to destroy a
+    // record of what the bank told someone.
+    const targets = summariesRef.current.filter((summary) => !summary.archived_at)
+    for (const summary of targets) {
+      const updated = await updateConversation(summary.id, { archived: true })
+      if (!mountedRef.current) return
+      setSummaries((current) => current.filter((item) => item.id !== updated.id))
+    }
+    if (targets.length > 0 && mountedRef.current) startConversation()
+  }, [startConversation])
   const restoreConversation = useCallback(
     (id: string) => setArchived(id, false),
     [setArchived],
@@ -631,6 +662,7 @@ export function useChat(language: Language): UseChatResult {
     startConversation,
     renameConversation,
     archiveConversation,
+    archiveAllConversations,
     restoreConversation,
     deleteConversation,
     send,

@@ -32,7 +32,7 @@ between embedding 1 chunk and embedding 40.
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,12 +48,40 @@ from app.repositories.documents import (
 )
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
 from app.services.ingestion.base import ExtractionResult, ExtractionStatus, Extractor
+from app.services.ingestion.chrome import strip_page_chrome
 from app.services.ingestion.chunking import Chunk, ChunkingConfig, chunk_extraction
 from app.services.ingestion.extractors.html_document import HTMLDocumentExtractor
 from app.services.ingestion.registry import ExtractorRegistry
 from app.services.storage.local import LocalStorage
 
 logger = get_logger(__name__)
+
+
+def _without_page_chrome(extraction: ExtractionResult) -> ExtractionResult:
+    """Strip repeated nav/header/footer lines from an extraction's segments.
+
+    Provenance is preserved: each segment keeps its page number and section
+    title, and only its text changes. Segments emptied by the strip are
+    dropped, because a page that was nothing but furniture has nothing left
+    to cite.
+
+    A no-op when the result has too few segments to measure repetition, and
+    a no-op when nothing was removed -- in which case the original object is
+    returned unchanged rather than copied.
+    """
+    if len(extraction.segments) < 2:
+        return extraction
+
+    cleaned_texts = strip_page_chrome([segment.text for segment in extraction.segments])
+    if cleaned_texts == [segment.text for segment in extraction.segments]:
+        return extraction
+
+    segments = tuple(
+        replace(segment, text=text)
+        for segment, text in zip(extraction.segments, cleaned_texts, strict=True)
+        if text.strip()
+    )
+    return replace(extraction, segments=segments)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +186,13 @@ class IngestionPipeline:
 
         # --- chunk -------------------------------------------------------
         await documents.set_status(document, ProcessingStatus.CHUNKING)
+        # Drop the masthead and footer before chunking. A printed web page
+        # repeats them on every page, and left in they become retrievable
+        # chunks that share a word with any banking question -- the first
+        # real import produced six identical "Research Investor Abo us"
+        # chunks out of seventeen. Detected by repetition across this
+        # document's own pages; no site's strings appear in the code.
+        extraction = _without_page_chrome(extraction)
         chunks = chunk_extraction(extraction, self._chunk_config)
         if not chunks:
             await self._clear_previous(document_id, owner_id)

@@ -1,4 +1,4 @@
-import { LogOut, PanelLeftClose, Plus, UserCircle2, Wrench } from 'lucide-react'
+import { Archive, LogOut, PanelLeftClose, Plus, UserCircle2, Wrench } from 'lucide-react'
 import { NavLink } from 'react-router-dom'
 
 import { Logo } from '@/components/ui/Logo'
@@ -40,6 +40,7 @@ export function Sidebar({
   onNew,
   onRename,
   onArchive,
+  onArchiveAll,
   onRestore,
   onDelete,
   onAsk,
@@ -59,6 +60,7 @@ export function Sidebar({
   onNew: () => void
   onRename: (id: string, title: string) => void
   onArchive: (id: string) => void
+  onArchiveAll: () => void
   onRestore: (id: string) => void
   onDelete: (id: string) => void
   onAsk: (question: string) => void
@@ -135,6 +137,21 @@ export function Sidebar({
           onDelete={onDelete}
           onRetry={onReloadList}
         />
+
+        {/* Archives every thread at once, for starting a demo from a clean
+            screen. It is the archive action, not a delete: the threads stay
+            readable under "Show archived" and can be restored. Only offered
+            in the active view, and only when there is something to archive. */}
+        {!showArchived && conversations.length > 0 && (
+          <button
+            type="button"
+            onClick={onArchiveAll}
+            className="mt-1.5 flex w-full items-center gap-1.5 rounded px-2 py-1 text-[0.6875rem] font-medium text-ink-subtle underline-offset-2 transition-colors hover:text-brand-700 hover:underline"
+          >
+            <Archive className="h-3 w-3" aria-hidden="true" />
+            {strings.archiveAll}
+          </button>
+        )}
 
         <p className="mt-1.5 px-2 text-[0.6875rem] leading-4 text-ink-subtle">
           Saved to your AUra account. Archived conversations are kept until you

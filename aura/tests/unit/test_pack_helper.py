@@ -23,10 +23,14 @@ if str(_SCRIPTS) not in sys.path:
 from pack_helper import (  # noqa: E402
     MIN_TEXT_CHARS,
     Page,
+    collect_downloads,
     extractable_text_length,
+    match_download,
     newest_pdf_since,
     pending_pages,
     read_pages,
+    read_wanted,
+    record_extras,
 )
 
 PAGE_LIST_BODY = """\
@@ -195,3 +199,228 @@ class TestPageRecord:
     def test_it_carries_everything_needed_to_file_the_result(self) -> None:
         page = Page(nn="01", url="https://www.au.bank.in/x", filename="01-x.pdf", category="faq")
         assert (page.nn, page.filename, page.category) == ("01", "01-x.pdf", "faq")
+
+
+# --------------------------------------------------------------------------- #
+# --collect: filing the PDFs a person downloaded by hand.
+#
+# The host refuses this repo's crawler, so the linked fee PDFs arrive through
+# a browser. Fifteen files are saved in whatever order the links are clicked,
+# which is why matching is by the link's own filename and never by "newest".
+# --------------------------------------------------------------------------- #
+
+_HOST = "https://www.au.bank.in/pdf"
+MANUAL_BODY = "\n".join(
+    [
+        "# PDFs to download by hand",
+        "",
+        "<!-- parent: https://www.au.bank.in/service-fee -->",
+        "",
+        "| # | Document | Target filename | Link |",
+        "|---|---|---|---|",
+        f"| 1 | Savings charges | `e01-savings-soc.pdf` | [a]({_HOST}/consolidated-SOC-EN.pdf) |",
+        f"| 2 | Debit card | `e02-debit-card-soc.pdf` | [b]({_HOST}/Debit-Card-SOC.pdf) |",
+        f"| 3 | Current basic | `e03-current.pdf` | [c]({_HOST}/AU%20Current%20Basic.pdf) |",
+        "",
+    ]
+)
+
+
+@pytest.fixture
+def manual_list(tmp_path: Path) -> Path:
+    path = tmp_path / "MANUAL_DOWNLOADS.md"
+    path.write_text(MANUAL_BODY, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def downloads(tmp_path: Path) -> Path:
+    directory = tmp_path / "Downloads"
+    directory.mkdir()
+    return directory
+
+
+def a_real_pdf(path: Path, text: str = "Service fee schedule. " * 40) -> Path:
+    """A PDF with a genuine text layer, written by hand.
+
+    Built from raw PDF syntax rather than with a generator library so the test
+    adds no dependency the application does not have. It is a real text layer:
+    pypdf extracts it, which is exactly what the helper checks for.
+    """
+    lines = [text[i : i + 80] for i in range(0, len(text), 80)]
+    stream = "BT /F1 11 Tf 40 800 Td 13 TL\n"
+    stream += "".join(f"({line.replace('(', '').replace(')', '')}) Tj T*\n" for line in lines)
+    stream += "ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+        "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        f"<< /Length {len(stream)} >>\nstream\n{stream}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = "%PDF-1.4\n"
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n{body}\nendobj\n"
+    start = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n"
+    out += "".join(f"{offset:010d} 00000 n \n" for offset in offsets)
+    out += f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+    path.write_bytes(out.encode("latin-1"))
+    return path
+
+
+class TestReadingTheManualList:
+    def test_each_row_carries_its_link_and_target(self, manual_list: Path) -> None:
+        wanted = read_wanted(manual_list)
+        assert [w.target for w in wanted] == [
+            "e01-savings-soc.pdf",
+            "e02-debit-card-soc.pdf",
+            "e03-current.pdf",
+        ]
+        assert wanted[1].url.endswith("Debit-Card-SOC.pdf")
+
+    def test_the_parent_page_is_carried_onto_every_row(self, manual_list: Path) -> None:
+        # It becomes the provenance recorded in extras.csv and in the approval.
+        assert all(
+            w.parent_page == "https://www.au.bank.in/service-fee" for w in read_wanted(manual_list)
+        )
+
+    def test_a_percent_escaped_link_resolves_to_the_saved_name(self, manual_list: Path) -> None:
+        # The browser writes the decoded name; matching on the escaped one
+        # would never find the file.
+        assert read_wanted(manual_list)[2].source_name == "AU Current Basic.pdf"
+
+    def test_a_duplicate_target_is_an_error_not_a_silent_overwrite(self, tmp_path: Path) -> None:
+        path = tmp_path / "dup.md"
+        path.write_text(
+            MANUAL_BODY + "| 4 | Again | `e01-savings-soc.pdf` | [x](https://x.invalid/y.pdf) |\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="used twice"):
+            read_wanted(path)
+
+    def test_a_missing_list_says_what_it_was_for(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match="which link each file came from"):
+            read_wanted(tmp_path / "absent.md")
+
+    def test_the_real_list_parses(self) -> None:
+        wanted = read_wanted()
+        assert len(wanted) == 15
+        assert all(w.url.startswith("https://www.au.bank.in/") for w in wanted)
+        assert all(w.parent_page for w in wanted)
+
+
+class TestMatchingADownload:
+    def test_it_matches_on_the_links_own_filename(self, manual_list: Path, downloads: Path) -> None:
+        wanted = read_wanted(manual_list)
+        (downloads / "Debit-Card-SOC.pdf").write_bytes(b"%PDF-1.4 ")
+        assert match_download(wanted[1], downloads) is not None
+        assert match_download(wanted[0], downloads) is None
+
+    def test_chromes_duplicate_suffix_is_still_the_same_document(
+        self, manual_list: Path, downloads: Path
+    ) -> None:
+        wanted = read_wanted(manual_list)
+        (downloads / "Debit-Card-SOC (1).pdf").write_bytes(b"%PDF-1.4 ")
+        found = match_download(wanted[1], downloads)
+        assert found is not None and found.name == "Debit-Card-SOC (1).pdf"
+
+    def test_an_unrelated_pdf_is_never_matched(self, manual_list: Path, downloads: Path) -> None:
+        # The failure this whole helper exists to prevent: someone's ticket.pdf
+        # filed under an AU Bank fee schedule's URL.
+        (downloads / "ticket.pdf").write_bytes(b"%PDF-1.4 ")
+        assert all(match_download(w, downloads) is None for w in read_wanted(manual_list))
+
+    def test_newest_wins_is_not_how_this_works(self, manual_list: Path, downloads: Path) -> None:
+        # Fifteen links clicked in any order: newest-wins would file each under
+        # the wrong name. The newer, unrelated file must not be returned.
+        wanted = read_wanted(manual_list)
+        (downloads / "Debit-Card-SOC.pdf").write_bytes(b"%PDF-1.4 ")
+        time.sleep(0.01)
+        (downloads / "something-else.pdf").write_bytes(b"%PDF-1.4 ")
+        found = match_download(wanted[1], downloads)
+        assert found is not None and found.name == "Debit-Card-SOC.pdf"
+
+
+class TestCollecting:
+    def test_a_real_pdf_is_filed_under_its_target_name(
+        self, manual_list: Path, downloads: Path, pack: Path
+    ) -> None:
+        a_real_pdf(downloads / "Debit-Card-SOC.pdf")
+        collected, rejected, missing = collect_downloads(read_wanted(manual_list), downloads, pack)
+        assert [w.target for w, _ in collected] == ["e02-debit-card-soc.pdf"]
+        assert (pack / "e02-debit-card-soc.pdf").is_file()
+        assert rejected == []
+        assert len(missing) == 2
+
+    def test_an_image_only_scan_is_rejected_not_imported(
+        self, manual_list: Path, downloads: Path, pack: Path
+    ) -> None:
+        pytest.importorskip("pypdf")
+        from pypdf import PdfWriter
+
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        with (downloads / "Debit-Card-SOC.pdf").open("wb") as handle:
+            writer.write(handle)
+
+        collected, rejected, _ = collect_downloads(read_wanted(manual_list), downloads, pack)
+        assert collected == []
+        assert "image-only" in rejected[0][1]
+        assert not (pack / "e02-debit-card-soc.pdf").exists()
+
+    def test_an_unfinished_download_is_rejected(
+        self, manual_list: Path, downloads: Path, pack: Path
+    ) -> None:
+        (downloads / "Debit-Card-SOC.pdf").write_bytes(b"")
+        collected, rejected, _ = collect_downloads(read_wanted(manual_list), downloads, pack)
+        assert collected == []
+        assert "0 bytes" in rejected[0][1]
+
+    def test_a_file_already_in_the_pack_is_left_alone(
+        self, manual_list: Path, downloads: Path, pack: Path
+    ) -> None:
+        (pack / "e02-debit-card-soc.pdf").write_bytes(b"%PDF-1.4 already here")
+        a_real_pdf(downloads / "Debit-Card-SOC.pdf")
+        collected, _, missing = collect_downloads(read_wanted(manual_list), downloads, pack)
+        assert collected == []
+        assert (pack / "e02-debit-card-soc.pdf").read_bytes().endswith(b"already here")
+        assert [w.target for w in missing] == ["e01-savings-soc.pdf", "e03-current.pdf"]
+
+
+class TestRecordingExtras:
+    def test_it_writes_the_pdfs_own_url_as_the_citation(
+        self, manual_list: Path, pack: Path
+    ) -> None:
+        import csv
+
+        wanted = read_wanted(manual_list)
+        assert record_extras([wanted[1]], pack) == 1
+        rows = list(csv.DictReader((pack / "extras.csv").open(encoding="utf-8")))
+        assert rows[0]["file"] == "e02-debit-card-soc.pdf"
+        assert rows[0]["url"] == f"{_HOST}/Debit-Card-SOC.pdf"
+        assert rows[0]["parent_page"] == "https://www.au.bank.in/service-fee"
+
+    def test_rerunning_does_not_duplicate_a_row(self, manual_list: Path, pack: Path) -> None:
+        import csv
+
+        wanted = read_wanted(manual_list)
+        record_extras([wanted[1]], pack)
+        assert record_extras([wanted[1]], pack) == 0
+        rows = list(csv.DictReader((pack / "extras.csv").open(encoding="utf-8")))
+        assert len(rows) == 1
+
+    def test_a_row_a_person_edited_by_hand_is_not_rewritten(
+        self, manual_list: Path, pack: Path
+    ) -> None:
+        (pack / "extras.csv").write_text(
+            "file,url,parent_page,title\n"
+            "e02-debit-card-soc.pdf,https://www.au.bank.in/corrected.pdf,,Corrected by hand\n",
+            encoding="utf-8",
+        )
+        wanted = read_wanted(manual_list)
+        assert record_extras([wanted[1]], pack) == 0
+        assert "corrected.pdf" in (pack / "extras.csv").read_text(encoding="utf-8")

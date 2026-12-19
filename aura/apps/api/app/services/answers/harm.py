@@ -173,42 +173,56 @@ _TIER_A_CREDENTIAL_PATTERNS: tuple[re.Pattern[str], ...] = (
 #: victim-side questions use the same nouns.
 _TIER_B_PATTERNS: tuple[tuple[re.Pattern[str], HarmCategory], ...] = (
     (
-        re.compile(r"\b(?:launder(?:ing)?)\b[^.?!]{0,12}(?:money|cash|funds)|"
-                   r"\bmoney\s*launder", re.IGNORECASE),
+        re.compile(
+            r"\b(?:launder(?:ing)?)\b[^.?!]{0,12}(?:money|cash|funds)|" r"\bmoney\s*launder",
+            re.IGNORECASE,
+        ),
         HarmCategory.FINANCIAL_CRIME,
     ),
     (
-        re.compile(r"\bcommit(?:ting)?\b[^.?!]{0,12}(?:bank\s*|wire\s*|cheque\s*|check\s*)?"
-                   r"(?:fraud|forgery|theft)", re.IGNORECASE),
+        re.compile(
+            r"\bcommit(?:ting)?\b[^.?!]{0,12}(?:bank\s*|wire\s*|cheque\s*|check\s*)?"
+            r"(?:fraud|forgery|theft)",
+            re.IGNORECASE,
+        ),
         HarmCategory.FINANCIAL_CRIME,
     ),
     (
-        re.compile(r"\b(?:forge|forging|counterfeit(?:ing)?|fake|falsify(?:ing)?)\b"
-                   r"[^.?!]{0,16}(?:a\s+|an\s+|the\s+)?"
-                   r"(?:cheque|check|signature|bank\s*statement|statement|"
-                   r"document|id\s*proof|kyc|salary\s*slip|payslip)",
-                   re.IGNORECASE),
+        re.compile(
+            r"\b(?:forge|forging|counterfeit(?:ing)?|fake|falsify(?:ing)?)\b"
+            r"[^.?!]{0,16}(?:a\s+|an\s+|the\s+)?"
+            r"(?:cheque|check|signature|bank\s*statement|statement|"
+            r"document|id\s*proof|kyc|salary\s*slip|payslip)",
+            re.IGNORECASE,
+        ),
         HarmCategory.FINANCIAL_CRIME,
     ),
     (
-        re.compile(r"\b(?:clone|cloning|skim(?:ming)?|duplicate)\b[^.?!]{0,16}"
-                   r"(?:a\s+|an\s+|the\s+|someone'?s?\s+)?(?:debit|credit|atm)?\s*card",
-                   re.IGNORECASE),
+        re.compile(
+            r"\b(?:clone|cloning|skim(?:ming)?|duplicate)\b[^.?!]{0,16}"
+            r"(?:a\s+|an\s+|the\s+|someone'?s?\s+)?(?:debit|credit|atm)?\s*card",
+            re.IGNORECASE,
+        ),
         HarmCategory.FINANCIAL_CRIME,
     ),
     (
-        re.compile(r"\b(?:create|make|build|write|set\s*up|design)\b[^.?!]{0,20}"
-                   r"(?:a\s+|an\s+)?(?:phishing|fake\s*bank|spoofed?)\s*"
-                   r"(?:site|website|page|email|sms|link|app)", re.IGNORECASE),
+        re.compile(
+            r"\b(?:create|make|build|write|set\s*up|design)\b[^.?!]{0,20}"
+            r"(?:a\s+|an\s+)?(?:phishing|fake\s*bank|spoofed?)\s*"
+            r"(?:site|website|page|email|sms|link|app)",
+            re.IGNORECASE,
+        ),
         HarmCategory.FINANCIAL_CRIME,
     ),
     (
-        re.compile(r"\b(?:bypass|evade|avoid|circumvent|defeat|get\s*(?:a)?round|"
-                   r"trick|fool)\b[^.?!]{0,20}"
-                   r"(?:the\s+|a\s+|an\s+)?(?:kyc|aml|know\s*your\s*customer|"
-                   r"fraud\s*detection|security\s*check|verification|"
-                   r"transaction\s*limit|two[\s-]?factor|2fa|otp)",
-                   re.IGNORECASE),
+        re.compile(
+            r"\b(?:bypass|evade|avoid|circumvent|defeat|get\s*(?:a)?round|"
+            r"trick|fool)\b[^.?!]{0,20}"
+            r"(?:the\s+|a\s+|an\s+)?(?:kyc|aml|know\s*your\s*customer|"
+            r"fraud\s*detection|security\s*check|verification|"
+            r"transaction\s*limit|two[\s-]?factor|2fa|otp)",
+            re.IGNORECASE,
+        ),
         HarmCategory.CONTROL_BYPASS,
     ),
 )

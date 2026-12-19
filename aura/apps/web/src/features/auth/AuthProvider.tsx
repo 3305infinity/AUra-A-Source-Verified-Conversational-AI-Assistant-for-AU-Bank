@@ -54,8 +54,13 @@ function DevProxySession({ children }: { children: React.ReactNode }) {
       // Not a claim about a person. It means "requests may proceed"; the
       // backend decides whether they actually do.
       isSignedIn: true,
-      label: 'Development session',
-      detail: 'Local proxy identity — not a real sign-in',
+      // "Demo mode" is what this is, in the words a person watching the demo
+      // uses. "Development session" read like a slip in a live walkthrough —
+      // as though the wrong build were on screen. The detail still says
+      // plainly that nobody signed in; the honesty is in the tooltip, not in
+      // a label the audience has to decode.
+      label: 'Demo mode',
+      detail: 'Nobody is signed in. The local dev server supplies the identity, not a real sign-in.',
       sessionExpired,
       canSignOut: false,
       signOut: () => {},

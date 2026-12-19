@@ -55,7 +55,7 @@ every answer can be traced back to the source it came from.
 | OCR | Implemented, **unverified** (tesseract absent here) |
 | Cross-encoder reranking | Implemented, **unverified** — weights absent, stub-tested only |
 | Hindi *speech* transcription | **Blocked** — no Hindi TTS voice to build a fixture |
-| The AU Bank corpus itself | **Blocked** — 195 sources approved, 0 fetched |
+| The AU Bank corpus itself | **Partial** — 2 documents imported by hand; 0 of 195 approved sources fetched by the crawler |
 | Hosted LLM answer generation | **Not built** — no vendor authorised |
 | React web interface, integrated against the API | Working |
 | Persistent conversations — create, reopen, rename, archive, delete | Working |
@@ -173,10 +173,43 @@ Recorded here rather than left for a reader to discover:
 - **The calculators do not know AU Bank's rates.** The interest rate is a
   required input and is never looked up or defaulted, because a calculation
   shown against a guessed rate looks authoritative and is wrong.
-- **No AU Bank content has been ingested.** 200 sources were discovered from
-  the bank's own sitemaps and 195 approved, but every fetch is answered `403`
-  by AU Bank's edge protection — the identical request from `curl` succeeds.
-  No bypass was attempted, and no other bank's content was substituted.
-  Crawling is paused; the import route for an officially supplied corpus is
-  built and tested. See `aura/docs/corpus.md` and
+- **The AU Bank corpus is two documents.** How they got there, exactly:
+
+  200 sources were discovered from the bank's own sitemaps and 195 approved,
+  but every crawler fetch is answered `403` by AU Bank's edge protection — the
+  identical request from `curl` succeeds, so it is not the User-Agent. No
+  bypass was attempted, no challenge was solved, no browser cookies were
+  reused, and no other bank's content was substituted.
+
+  What is in the corpus was obtained two ways, both of them the slow honest
+  ones:
+
+  1. **Hand-saved pages.** A headless Chromium, the repo's declared
+     User-Agent, robots.txt honoured and an 8-second gap, run from
+     `scripts/render_pack.mjs` — which stops dead at the first 403 rather than
+     retrying. It saved two pages before the host refused and the run stopped:
+     `/service-fee` and `/fincare-service-fee`.
+  2. **The import route.** Those two PDFs went in through
+     `POST /api/v1/admin/sources/{id}/import`, the same endpoint an officially
+     supplied corpus would use, with provenance and an effective date read out
+     of each document's own text.
+
+  That is 2 documents and 28 chunks. The fee *tables* are not in them: those
+  pages link to PDFs that hold the numbers, and fetching those PDFs hits the
+  same 403. The 15 most useful links are listed in
+  `aura/docs/MANUAL_DOWNLOADS.md` for a person with a browser to collect;
+  `scripts/pack_helper.py --collect` files them and
+  `scripts/register_extras.py` registers them against their own URLs so a
+  citation points at the PDF rather than the page that linked it.
+
+  Four of the ten demo cases therefore end in an abstention. That is the
+  corpus being thin, reported rather than papered over. See
+  `aura/docs/corpus.md`, `aura/docs/MANUAL_DOWNLOADS.md` and
   `aura/docs/access-request.md`.
+
+- **Nothing is deployed.** The AWS deployment scripts, Docker production
+  configuration, SSM secrets integration, cost model and monitoring
+  configuration in this repo are **designed for the Finale and not deployed**.
+  No AWS account was used, no infrastructure was provisioned, and no figure in
+  the cost model is a bill anyone has paid. Everything demonstrated runs
+  locally.

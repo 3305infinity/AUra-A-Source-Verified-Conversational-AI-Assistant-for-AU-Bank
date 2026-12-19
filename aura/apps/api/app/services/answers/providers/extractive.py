@@ -41,8 +41,9 @@ from app.services.answers.facts import extract_facts
 # Shared banking vocabulary rather than assistant logic; see the matching note
 # in `answers/service.py`. Nothing in that module imports this package beyond
 # `Language`, so there is no cycle.
+from app.services.answers.relevance import discriminating_terms, is_relevant
 from app.services.answers.sentences import split_sentences
-from app.services.assistant.multilingual import normalise_query
+from app.services.assistant.multilingual import NormalisedQuery, normalise_query
 from app.services.retrieval.evidence import Evidence
 
 __all__ = ["ExtractiveAnswerProvider"]
@@ -139,6 +140,52 @@ def _tokens(text: str) -> set[str]:
     }
 
 
+def _relevance_tokens(
+    normalised: NormalisedQuery,
+    question_tokens: set[str],
+    chunk_term_sets: list[set[str]],
+) -> set[str]:
+    """The terms the relevance guard measures a sentence against.
+
+    The guard asks how much of the question a sentence covers, and it counts a
+    term the evidence never uses -- that absence is the signal that nothing
+    retrieved can answer the question. For an English question against English
+    documents the question's own words are the right basis, and narrowing them
+    is what would let the navigation menu back in.
+
+    A question asked in another language has two spellings of its subject: its
+    own words, and the English the normaliser appended for retrieval. Only one
+    of them is the language the matched documents are written in, and counting
+    the other demands coverage of terms no passage can contain. Both failures
+    are real and were caught by the integration suite:
+
+    * "Mujhe FD ke interest rates batao" against English fee schedules --
+      counting `mujhe` and `batao` made the rule unsatisfiable.
+    * "वार्षिक शुल्क क्या है?" against **Hindi** documents -- narrowing to the
+      mapped `fee` and `annual`, which appear nowhere in a Devanagari
+      document, did the same thing in the other direction.
+
+    So the basis is whichever spelling the retrieved evidence actually uses.
+    Nothing is assumed about which language the corpus is in; it is read off
+    the chunks in hand. If neither spelling appears, the question's own words
+    stand and the provider abstains -- which is the honest outcome when the
+    evidence shares nothing with the question.
+
+    An English question keeps every one of its words even when the lexicon
+    expanded an abbreviation in it: "What are the FD interest rates?" maps
+    `fd`, and narrowing to `fixed deposit` would quietly discard `interest`
+    and `rates`. Retrieval and scoring always use the full token set; only
+    this aboutness test chooses between the two.
+    """
+    if normalised.language is Language.ENGLISH:
+        return question_tokens
+
+    mapped = _tokens(" ".join(mapping.english for mapping in normalised.mappings))
+    if mapped and any(mapped & terms for terms in chunk_term_sets):
+        return mapped
+    return _tokens(normalised.original) or question_tokens
+
+
 def _is_structural_markdown(piece: str) -> bool:
     """True for a line that is document *structure* rather than a statement.
 
@@ -227,11 +274,20 @@ class ExtractiveAnswerProvider(AnswerProvider):
         # the document's own words, unchanged, as they always were. The
         # provider's safety property — it cannot produce a token that was not
         # already in an approved document — is untouched.
-        question_tokens = _tokens(normalise_query(question).normalised)
+        normalised = normalise_query(question)
+        question_tokens = _tokens(normalised.normalised)
+        evidence_tokens = [_tokens(item.content) for item in evidence]
+        relevance_tokens = _relevance_tokens(normalised, question_tokens, evidence_tokens)
         wants_number = bool(aspects_in(question)) or any(
             term in question.lower()
             for term in ("how much", "how many", "rate", "fee", "charge", "kitna", "कितना")
         )
+
+        # Which of the question's terms actually separate these passages from
+        # one another. A nav bar shares `card` and `payment` with almost any
+        # banking question; it shares none of what makes this one specific.
+        # See answers/relevance.py for why counting overlap did not suffice.
+        discriminating = discriminating_terms(relevance_tokens, evidence_tokens)
 
         scored: list[tuple[float, str, Evidence]] = []
         for position, item in enumerate(evidence):
@@ -240,8 +296,12 @@ class ExtractiveAnswerProvider(AnswerProvider):
             rank_weight = 1.0 / (1.0 + position * 0.25)
 
             for sentence in _sentences(item.content):
-                overlap = len(question_tokens & _tokens(sentence))
+                sentence_tokens = _tokens(sentence)
+                overlap = len(question_tokens & sentence_tokens)
                 if overlap < self._min_overlap:
+                    continue
+                # Sharing a word is proximity, not an answer.
+                if not is_relevant(sentence_tokens, relevance_tokens, discriminating):
                     continue
                 score = overlap * rank_weight
                 if wants_number and extract_facts(sentence):

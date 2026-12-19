@@ -552,6 +552,58 @@ describe('App', () => {
       expect(api.calls.some((call) => call.method === 'DELETE')).toBe(false)
     })
 
+    it('archives every thread from one control, and deletes none of them', async () => {
+      // For starting a demo on a clean screen. The risk worth testing is that
+      // "clear" quietly means "destroy": these threads are a record of what
+      // the bank told someone, so every call must be an archive.
+      const user = userEvent.setup()
+      const api = mockConversationApi({
+        existing: [
+          {
+            summary: makeSummary({ title: 'First thread', message_count: 2 }),
+            messages: makeStoredTurn('A question', makeAssistantResponse()),
+          },
+          {
+            summary: makeSummary({ title: 'Second thread', message_count: 2 }),
+            messages: makeStoredTurn('Another question', makeAssistantResponse()),
+          },
+        ],
+      })
+
+      renderApp()
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^First thread/ })).toBeInTheDocument(),
+      )
+
+      await user.click(screen.getByRole('button', { name: 'Archive all conversations' }))
+
+      await waitFor(() =>
+        expect(screen.queryByRole('button', { name: /^Second thread/ })).not.toBeInTheDocument(),
+      )
+      expect(screen.queryByRole('button', { name: /^First thread/ })).not.toBeInTheDocument()
+
+      const patches = api.calls.filter((call) => call.method === 'PATCH')
+      expect(patches).toHaveLength(2)
+      expect(patches.every((call) => (call.body as { archived: boolean }).archived)).toBe(true)
+      expect(api.calls.some((call) => call.method === 'DELETE')).toBe(false)
+
+      // Still there, still readable.
+      await user.click(screen.getByRole('button', { name: 'Show archived' }))
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: /^First thread/ })).toBeInTheDocument(),
+      )
+    })
+
+    it('offers no archive-all control when there is nothing to archive', async () => {
+      mockConversationApi()
+      renderApp()
+      await waitForReady()
+
+      expect(
+        screen.queryByRole('button', { name: 'Archive all conversations' }),
+      ).not.toBeInTheDocument()
+    })
+
     it('resends the same idempotency key when a failed turn is retried', async () => {
       const user = userEvent.setup()
       const api = mockConversationApi({ answers: [makeAssistantResponse()] })
@@ -893,13 +945,16 @@ describe('App', () => {
       expect(screen.queryByText(/Stored in this browser only/)).not.toBeInTheDocument()
     })
 
-    it('shows the development session honestly rather than a fake profile', async () => {
+    it('shows the demo session honestly rather than a fake profile', async () => {
       mockConversationApi()
       renderApp()
       await waitForReady()
 
-      expect(screen.getByText('Development session')).toBeInTheDocument()
-      expect(screen.getByText('Local proxy identity — not a real sign-in')).toBeInTheDocument()
+      // The label is for the audience; the honesty is in the detail beside it,
+      // which must keep saying that nobody signed in.
+      expect(screen.getByText('Demo mode')).toBeInTheDocument()
+      expect(screen.getByText(/Nobody is signed in/)).toBeInTheDocument()
+      expect(screen.getByText(/not a real sign-in/)).toBeInTheDocument()
       // There is no session to end, so no control claims otherwise.
       expect(screen.queryByRole('button', { name: 'Sign out' })).not.toBeInTheDocument()
     })

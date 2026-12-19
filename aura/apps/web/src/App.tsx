@@ -146,6 +146,7 @@ export default function App() {
           // list reload that follows, so there is nothing further to await.
           onRename={(id, title) => void chat.renameConversation(id, title)}
           onArchive={(id) => void chat.archiveConversation(id)}
+          onArchiveAll={() => void chat.archiveAllConversations()}
           onRestore={(id) => void chat.restoreConversation(id)}
           onDelete={(id) => void chat.deleteConversation(id)}
           onAsk={ask}

@@ -32,6 +32,7 @@ from app.schemas.assistant import (
     FdRead,
 )
 from app.schemas.retrieval import EvidenceAssessmentRead
+from app.services.answers.credentials import redact_credentials
 from app.services.assistant.service import (
     AssistantRequest,
     AssistantResult,
@@ -61,9 +62,17 @@ def _result_to_response(question: str, result: AssistantResult) -> AssistantResp
     The same rule the retrieval and answer routes follow: an explicit
     projection cannot leak an internal field that someone adds to the service
     dataclass later.
+
+    The echoed question is redacted on the way out. A message containing an
+    OTP, PIN, CVV, card or account number is already stripped before it is
+    stored and never reaches the logs, but it was still being handed back
+    verbatim in this field -- so a credential survived in the response body,
+    and anything that caches, proxies or screenshots that body kept it.
+    Storage, logs and now the echo all use the same redactor.
     """
+    redacted, _ = redact_credentials(question)
     return AssistantResponse(
-        question=question,
+        question=redacted,
         intent=result.intent,
         route_reason=result.route_reason,
         status=result.status,

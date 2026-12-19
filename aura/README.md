@@ -460,9 +460,43 @@ actually existed five of them returned `insufficient_evidence`.
   calculation correctness are tested; answer quality on AU Bank's own material
   cannot be known until an authorised corpus exists.
 
+### Partial
+
+- **The AU Bank corpus — 2 documents, 28 chunks, imported by hand.** The
+  crawler has still fetched nothing (see *Blocked* below). What is in the
+  corpus got there this way, and only this way:
+
+  1. **Hand-saved pages.** `scripts/render_pack.mjs` drives a headless
+     Chromium with the repo's declared User-Agent, robots.txt honoured and an
+     8-second gap between pages, and **stops at the first 403 instead of
+     retrying**. It saved `/service-fee` and `/fincare-service-fee` before the
+     host refused the third page, and the run ended there.
+  2. **The import route.** Those two PDFs were imported through
+     `POST /api/v1/admin/sources/{id}/import` — the same endpoint an
+     officially supplied corpus would use — with the supplier, delivery
+     method and an `effective_date` read out of each document's own text
+     ("W.e.f 5th Apr 2026…"). Nothing was inferred from a file timestamp or a
+     sitemap date.
+
+  **The fee tables are not in those two documents.** Both pages are wrappers:
+  the numbers live in PDFs the page links to ("Download PDF for all Savings
+  Account service fees and charges"). Reading the saved page's DOM found 277
+  such links, all on `www.au.bank.in`; the next request to that host returned
+  403 and fetching stopped. The 15 most useful are listed in
+  [`docs/MANUAL_DOWNLOADS.md`](docs/MANUAL_DOWNLOADS.md) as clickable links
+  for a person with a browser. `scripts/pack_helper.py --collect` files what
+  they save, under the right name, rejecting any file with no text layer;
+  `scripts/register_extras.py` registers each PDF against **its own URL**, so
+  a citation points at the document holding the figure rather than at the page
+  that linked to it.
+
+  Consequence, stated plainly: four of the ten demo cases
+  ([`docs/DEMO_RUNSHEET.md`](docs/DEMO_RUNSHEET.md)) end in an abstention,
+  because no approved document states the answer.
+
 ### Blocked
 
-- **The AU Bank corpus** — **zero pages fetched.** The full ingestion
+- **AU Bank crawling** — **zero pages fetched.** The full ingestion
   pipeline is built, migrated and tested: a persistent URL inventory (re-run
   against the bank's live sitemaps on 19 Dec 2026: 3,394 discovered / 820
   relevant / 2,574 excluded, each exclusion with a stored reason), batch

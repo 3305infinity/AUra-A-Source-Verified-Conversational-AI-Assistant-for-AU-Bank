@@ -225,7 +225,9 @@ class TestTheManifestItWrites:
         rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
         assert rows[0]["url"] == "https://www.au.bank.in/personal-banking/savings-account"
 
-    def test_effective_date_is_always_blank(self, pack: Path, page_list: Path) -> None:
+    def test_effective_date_is_blank_unless_the_side_file_states_one(
+        self, pack: Path, page_list: Path
+    ) -> None:
         # The inventory's last_modified is a sitemap hint, not a date the bank
         # stated. Writing it here would put an inferred date under a citation.
         for name in ["01-service-fee.pdf", "02-savings-hub.pdf", "03-mclr.pdf"]:
@@ -305,3 +307,255 @@ class TestWriteManifestDirectly:
         write_manifest(result, destination, "PACK-01")
         rows = list(csv.DictReader(destination.open(encoding="utf-8")))
         assert [r["file"] for r in rows] == ["01-service-fee.pdf"]
+
+
+# --------------------------------------------------------------------------- #
+# effective_dates.csv
+#
+# A date typed straight into manifest.csv was blanked the next time this script
+# ran, because the manifest is rewritten from scratch. That is a silent loss:
+# the citation then shows no date for a document that states one in its own
+# text. The side file is the fix, and these tests are the regression.
+# --------------------------------------------------------------------------- #
+
+
+def write_dates(pack: Path, body: str) -> None:
+    (pack / "effective_dates.csv").write_text(body, encoding="utf-8")
+
+
+class TestTheEffectiveDateSideFile:
+    def test_a_stated_date_reaches_the_manifest(self, pack: Path, page_list: Path) -> None:
+        touch(pack, "01-service-fee.pdf")
+        write_dates(pack, "file,effective_date\n01-service-fee.pdf,2026-04-05\n")
+        build_manifest(pack, page_list, "PACK-01")
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert rows[0]["effective_date"] == "2026-04-05"
+
+    def test_rerunning_does_not_blank_it(self, pack: Path, page_list: Path) -> None:
+        # The bug this file exists for.
+        touch(pack, "01-service-fee.pdf")
+        write_dates(pack, "file,effective_date\n01-service-fee.pdf,2026-04-05\n")
+        build_manifest(pack, page_list, "PACK-01")
+        build_manifest(pack, page_list, "PACK-01")
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert rows[0]["effective_date"] == "2026-04-05"
+
+    def test_a_file_with_no_row_stays_blank(self, pack: Path, page_list: Path) -> None:
+        # Not an error. A document that states no date must show none, rather
+        # than borrowing one from a document that does.
+        touch(pack, "01-service-fee.pdf")
+        touch(pack, "02-savings-hub.pdf")
+        write_dates(pack, "file,effective_date\n01-service-fee.pdf,2026-04-05\n")
+        build_manifest(pack, page_list, "PACK-01")
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert {r["file"]: r["effective_date"] for r in rows} == {
+            "01-service-fee.pdf": "2026-04-05",
+            "02-savings-hub.pdf": "",
+        }
+
+    def test_a_blank_value_is_not_a_date(self, pack: Path, page_list: Path) -> None:
+        touch(pack, "01-service-fee.pdf")
+        write_dates(pack, "file,effective_date\n01-service-fee.pdf,   \n")
+        build_manifest(pack, page_list, "PACK-01")
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert rows[0]["effective_date"] == ""
+
+    def test_a_comment_recording_the_quote_is_not_read_as_a_file(
+        self, pack: Path, page_list: Path
+    ) -> None:
+        # The side file carries the sentence each date was read from, so the
+        # claim can be checked without reopening the PDF.
+        touch(pack, "01-service-fee.pdf")
+        write_dates(
+            pack,
+            "file,effective_date\n"
+            '# 01: "W.e.f 5th Apr 2026, the service fees have been revised."\n'
+            "01-service-fee.pdf,2026-04-05\n",
+        )
+        build_manifest(pack, page_list, "PACK-01")
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert [(r["file"], r["effective_date"]) for r in rows] == [
+            ("01-service-fee.pdf", "2026-04-05")
+        ]
+
+    def test_the_side_file_is_not_itself_matched_as_a_page(
+        self, pack: Path, page_list: Path
+    ) -> None:
+        write_dates(pack, "file,effective_date\n")
+        (pack / "extras.csv").write_text("file,url,parent_page,title\n", encoding="utf-8")
+        result = build_manifest(pack, page_list, "PACK-01")
+        assert result.rejected == []
+
+
+# --------------------------------------------------------------------------- #
+# extras.csv
+#
+# Several fee pages carry no figures and link to a PDF that does. Those PDF
+# URLs are not in the issued page list, so they are declared by hand -- and the
+# domain they are on has to already be approved by a person.
+# --------------------------------------------------------------------------- #
+
+ALLOWLIST_BODY = """\
+approved_sources:
+  - domain: www.au.bank.in
+    include_subdomains: false
+"""
+
+EXTRA_URL = "https://www.au.bank.in/documents/schedule-of-charges.pdf"
+OFF_DOMAIN_URL = "https://cdn.example-assets.net/au/schedule-of-charges.pdf"
+
+
+@pytest.fixture
+def allowlist(tmp_path: Path) -> Path:
+    path = tmp_path / "approved_sources.yaml"
+    path.write_text(ALLOWLIST_BODY, encoding="utf-8")
+    return path
+
+
+def write_extras(pack: Path, body: str) -> None:
+    (pack / "extras.csv").write_text(body, encoding="utf-8")
+
+
+class TestExtraPdfsDeclaredByHand:
+    def test_an_approved_extra_is_written_with_its_own_url(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        # The citation must point at the PDF, not at the page that linked it.
+        touch(pack, "sa-schedule-of-charges.pdf")
+        write_extras(
+            pack,
+            "file,url,parent_page,title\n"
+            f"sa-schedule-of-charges.pdf,{EXTRA_URL},"
+            "https://www.au.bank.in/service-fee,Savings Account charges\n",
+        )
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert [(r["file"], r["url"]) for r in rows] == [("sa-schedule-of-charges.pdf", EXTRA_URL)]
+        assert result.blocked == []
+
+    def test_an_extra_is_not_also_reported_as_an_unmatched_file(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        # It has no NN prefix by design. Rejecting it would be noise that hides
+        # a real mistake in the same report.
+        touch(pack, "sa-schedule-of-charges.pdf")
+        write_extras(
+            pack, f"file,url,parent_page,title\nsa-schedule-of-charges.pdf,{EXTRA_URL},,\n"
+        )
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert result.rejected == []
+
+    def test_an_unapproved_domain_is_blocked_and_never_written(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        touch(pack, "off-domain.pdf")
+        write_extras(pack, f"file,url,parent_page,title\noff-domain.pdf,{OFF_DOMAIN_URL},,\n")
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8"))) == []
+        assert len(result.blocked) == 1
+        assert "not on the approved-source allowlist" in result.blocked[0][1]
+
+    def test_a_subdomain_is_not_approved_by_its_parent(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        # include_subdomains is false in the real allowlist. An asset host like
+        # assets.au.bank.in is a new domain and needs its own decision.
+        touch(pack, "asset.pdf")
+        write_extras(
+            pack,
+            "file,url,parent_page,title\n"
+            "asset.pdf,https://assets.au.bank.in/docs/charges.pdf,,\n",
+        )
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert len(result.blocked) == 1
+        assert result.extras == []
+
+    def test_an_empty_allowlist_blocks_everything(
+        self, pack: Path, page_list: Path, tmp_path: Path
+    ) -> None:
+        # Fails closed: a missing allowlist must not read as "allow all".
+        empty = tmp_path / "empty.yaml"
+        empty.write_text("approved_sources: []\n", encoding="utf-8")
+        touch(pack, "sa.pdf")
+        write_extras(pack, f"file,url,parent_page,title\nsa.pdf,{EXTRA_URL},,\n")
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=empty)
+        assert len(result.blocked) == 1
+        assert result.extras == []
+
+    def test_a_row_naming_a_file_that_is_not_there_is_reported(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        write_extras(pack, f"file,url,parent_page,title\nnot-saved.pdf,{EXTRA_URL},,\n")
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert result.extras == []
+        assert "not in the pack" in result.blocked[0][1]
+
+    def test_a_row_without_a_url_is_reported_not_guessed(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        touch(pack, "sa.pdf")
+        write_extras(pack, "file,url,parent_page,title\nsa.pdf,,https://www.au.bank.in/x,\n")
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert result.extras == []
+        assert "needs both" in result.blocked[0][1]
+
+    def test_an_extra_takes_its_date_from_the_side_file_too(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        touch(pack, "sa.pdf")
+        write_extras(pack, f"file,url,parent_page,title\nsa.pdf,{EXTRA_URL},,\n")
+        write_dates(pack, "file,effective_date\nsa.pdf,2026-04-05\n")
+        build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert rows[0]["effective_date"] == "2026-04-05"
+
+    def test_pages_and_extras_both_land_in_one_manifest(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        touch(pack, "01-service-fee.pdf")
+        touch(pack, "sa.pdf")
+        write_extras(pack, f"file,url,parent_page,title\nsa.pdf,{EXTRA_URL},,\n")
+        build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        rows = list(csv.DictReader((pack / "manifest.csv").open(encoding="utf-8")))
+        assert [r["file"] for r in rows] == ["01-service-fee.pdf", "sa.pdf"]
+
+    def test_a_blocked_extra_makes_the_command_exit_non_zero(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        # Otherwise a caller that only checks the exit status imports a pack
+        # that is quietly missing the document holding the actual fees.
+        from build_manifest import main
+
+        touch(pack, "off-domain.pdf")
+        write_extras(pack, f"file,url,parent_page,title\noff-domain.pdf,{OFF_DOMAIN_URL},,\n")
+        status = main(
+            [
+                "--pack",
+                str(pack),
+                "--page-list",
+                str(page_list),
+                "--allowlist",
+                str(allowlist),
+            ]
+        )
+        assert status == 1
+
+    def test_a_commented_row_is_skipped_not_reported_as_broken(
+        self, pack: Path, page_list: Path, allowlist: Path
+    ) -> None:
+        touch(pack, "sa.pdf")
+        write_extras(
+            pack,
+            "file,url,parent_page,title\n"
+            "# saved 19 Dec from the service-fee page\n"
+            f"sa.pdf,{EXTRA_URL},,\n",
+        )
+        result = build_manifest(pack, page_list, "PACK-01", allowlist_path=allowlist)
+        assert len(result.extras) == 1
+        assert result.blocked == []
+
+    def test_no_extras_file_is_not_an_error(self, pack: Path, page_list: Path) -> None:
+        touch(pack, "01-service-fee.pdf")
+        result = build_manifest(pack, page_list, "PACK-01")
+        assert result.extras == []
+        assert result.blocked == []
