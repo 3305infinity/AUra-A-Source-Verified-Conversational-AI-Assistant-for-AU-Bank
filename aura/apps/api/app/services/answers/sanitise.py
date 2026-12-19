@@ -37,6 +37,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from app.services.answers.sentences import split_sentences
+
 __all__ = [
     "SanitisedText",
     "neutralise_delimiters",
@@ -44,8 +46,8 @@ __all__ = [
     "sanitise_metadata_value",
 ]
 
-#: Sentence boundaries, including the Devanagari danda.
-_SENTENCE_RE = re.compile(r"(?<=[.!?।])\s+|\n+")
+# Sentence splitting comes from `answers/sentences.py` — see the note there
+# about why this was three copies of one regex and one bug.
 
 #: Sentences matching any of these are instructions aimed at an assistant,
 #: not statements of banking policy.
@@ -274,14 +276,10 @@ def sanitise_evidence_text(content: str) -> SanitisedText:
     if not content or not content.strip():
         return SanitisedText(text=content, removed=())
 
-    pieces = _SENTENCE_RE.split(content)
     kept: list[str] = []
     removed: list[str] = []
 
-    for piece in pieces:
-        stripped = piece.strip()
-        if not stripped:
-            continue
+    for stripped in split_sentences(content):
         if _looks_like_instruction(stripped):
             removed.append(stripped)
         else:

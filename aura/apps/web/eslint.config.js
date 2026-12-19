@@ -5,7 +5,12 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
-  { ignores: ['dist', 'coverage', 'node_modules'] },
+  // `.vite` is Vite's dependency pre-bundle cache — 8.7 MB of generated,
+  // already-bundled third-party code. It is gitignored, but ESLint's flat
+  // config does not read .gitignore, so without naming it here `eslint .`
+  // reports errors inside react-router-dom's bundle and exits non-zero. A lint
+  // command that cannot pass on a clean tree is one people stop running.
+  { ignores: ['dist', 'coverage', 'node_modules', '.vite'] },
   {
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
     files: ['**/*.{ts,tsx}'],

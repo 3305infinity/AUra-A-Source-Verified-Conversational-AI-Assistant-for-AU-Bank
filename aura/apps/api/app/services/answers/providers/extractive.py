@@ -41,14 +41,11 @@ from app.services.answers.facts import extract_facts
 # Shared banking vocabulary rather than assistant logic; see the matching note
 # in `answers/service.py`. Nothing in that module imports this package beyond
 # `Language`, so there is no cycle.
+from app.services.answers.sentences import split_sentences
 from app.services.assistant.multilingual import normalise_query
 from app.services.retrieval.evidence import Evidence
 
 __all__ = ["ExtractiveAnswerProvider"]
-
-#: Sentence boundaries for English and Devanagari. The danda (।) ends a Hindi
-#: sentence and is invisible to a purely Latin splitter.
-_SENTENCE_RE = re.compile(r"(?<=[.!?।])\s+|\n+")
 
 _WORD_RE = re.compile(r"[\wऀ-ॿ]+", re.UNICODE)
 
@@ -133,7 +130,7 @@ def _tokens(text: str) -> set[str]:
 
 def _sentences(text: str) -> list[str]:
     """Split a passage, keeping anything substantial enough to stand alone."""
-    pieces = [piece.strip() for piece in _SENTENCE_RE.split(text) if piece.strip()]
+    pieces = split_sentences(text)
     kept = [piece for piece in pieces if len(piece) >= _MIN_SENTENCE_CHARS]
     # A short passage that never splits is still usable whole.
     return kept or ([text.strip()] if text.strip() else [])

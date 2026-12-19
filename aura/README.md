@@ -39,10 +39,63 @@ was read as reference and left byte-for-byte unchanged.
 
 ---
 
+## Round 3 runs entirely locally — no AWS, no accounts
+
+The AUreka 2026 organisers confirmed infrastructure is **not provided by
+default** in Round 3 (available on justified request or at the Finale, and
+decommissioned 31 December 2026). AUra is therefore local-first.
+
+**Nothing below requires an AWS account, an SSO login, EC2, Bedrock
+credentials, or any hosted API key.** Retrieval, grounding, citations,
+multilingual answering, the widget and the admin plane all run on this machine.
+
+| Piece | Local default | Needs AWS? |
+|---|---|---|
+| Embeddings | **BGE-M3**, 1024-d, on CPU | no |
+| Answer generation | **`extractive`** — quotes approved evidence verbatim | no |
+| Vector store | PostgreSQL 16 + pgvector (Docker) | no |
+| Queue / cache | Redis + Celery (Docker) | no |
+| Transcription / OCR | on-device or disabled | no |
+| Bedrock | optional, opt-in, **off** | yes — deferred |
+
+AWS deployment is **DEFERRED, not removed**: the Bedrock provider, deploy
+scripts, production compose, SSM wiring, backup/restore and cost model are all
+intact. See [docs/deployment.md](docs/deployment.md) and
+[REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md](REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md).
+
+### Local quickstart
+
+```bash
+cd aura
+python3.11 -m venv .venv && source .venv/bin/activate   # Windows: .venv/Scripts/activate
+pip install -e ".[dev]"
+cp .env.example .env                 # ships AURA_ANSWER_PROVIDER=extractive
+
+docker compose up -d                 # Postgres :5433, Redis :6380
+alembic upgrade head
+
+python scripts/download_model.py     # BGE-M3 once, ~2.2 GB. Never at startup.
+
+uvicorn app.main:app --app-dir apps/api --port 8000
+celery -A app.worker:celery_app worker -Q aura-ingestion --concurrency 1   # ingestion
+cd apps/web && npm install && npm run dev                                   # :5173
+```
+
+Wait for `/health/ready` to report `ready` before asking anything — the
+embedding model takes roughly **60–80 s** to load, and readiness reports
+`initialising` until it has actually produced a vector of the right width.
+
+**The one setting that matters.** `AURA_ANSWER_PROVIDER` defaults to
+`disabled` in code, which returns retrieved evidence with *no composed answer*
+and reads like a broken product. `.env.example` sets `extractive` for exactly
+this reason. The provider that produced any answer is always reported in the
+response's `answer.provider` field and in the startup log, so a configured
+Bedrock that silently degraded to `extractive` is visible rather than assumed.
+
 ## Requirements
 
 - Python **3.11** (3.12 is not supported — `requires-python = ">=3.11,<3.12"`)
-- Docker, for PostgreSQL 16 + pgvector
+- Docker, for PostgreSQL 16 + pgvector, and Redis for Celery
 
 ## Setup
 
@@ -278,11 +331,20 @@ model quality.
 
 - **A verified hosted LLM call** — the `bedrock` provider is implemented and
   tested against a scripted AWS SDK stand-in, but **no real Bedrock call has
-  ever been made**. This environment has no AWS credentials, no `~/.aws`, no
-  AWS CLI and no supplied model identifier, and `bedrock_model_id` has no
-  default because model availability is per-account and per-region. Nothing
-  here is evidence about real model output. See
-  [docs/answers.md](docs/answers.md).
+  ever been made**. The AWS CLI (v2.44.3) is now installed and a profile
+  template exists, but **no SSO session was ever established**, there are no
+  credentials, and no model identifier has been supplied. `bedrock_model_id`
+  has no default because model availability is per-account and per-region —
+  `Settings` refuses to construct with `answer_provider=bedrock` and an empty
+  model id rather than guessing one. Nothing here is evidence about real model
+  output. Round 3 does not need it. See [docs/answers.md](docs/answers.md).
+
+  Verified instead (this is what "no silent degradation" means in practice):
+  with no credentials present, `bedrock` raises
+  `AnswerProviderUnavailableError: no AWS credentials could be resolved`, and
+  with `AURA_ANSWER_FALLBACK_PROVIDER=extractive` the substitution logs at
+  **warning** level and the response reports `answer.provider = "extractive"`
+  — never `"bedrock"`.
 - **Translation** — and deliberately so. There is no translation provider and
   no plan for one: the normaliser *appends* canonical English banking terms to
   a Hindi or Hinglish question so retrieval can cross the script boundary, and

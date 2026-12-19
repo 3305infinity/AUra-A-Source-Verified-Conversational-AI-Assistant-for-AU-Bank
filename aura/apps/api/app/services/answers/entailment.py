@@ -77,10 +77,10 @@ so this is the common case, not the exotic one.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from app.services.answers.facts import Fact, extract_facts
+from app.services.answers.sentences import split_sentences
 from app.services.answers.vocabulary import (
     conditions_of,
     segments_of,
@@ -95,10 +95,14 @@ __all__ = [
     "check_entailment",
 ]
 
-#: Sentence boundaries, including the Devanagari danda. Matches the splitter
-#: in `sanitise.py`; kept local rather than imported because that module's copy
-#: is an implementation detail of a different check.
-_SENTENCE_RE = re.compile(r"(?<=[.!?।])\s+|\n+")
+# Sentence splitting now comes from `answers/sentences.py`. It used to be a
+# local copy of the same regex, justified in a comment here as "an
+# implementation detail of a different check". It was not: this module decides
+# whether a claim is supported by the evidence, and the provider that writes
+# the claim has to see the same sentences, or a claim it quoted correctly gets
+# rejected as unsupported. The three copies also shared one bug — they split
+# "Rs. 199" in half — and that is exactly the kind of defect a shared module
+# gets fixed once. See `sentences.py`.
 
 #: Phrases meaning "nothing is charged". A claim and its evidence must agree
 #: about whether a figure is actually payable.
@@ -211,7 +215,7 @@ class EntailmentResult:
 
 
 def _sentences(text: str) -> list[str]:
-    return [piece.strip() for piece in _SENTENCE_RE.split(text) if piece.strip()]
+    return split_sentences(text)
 
 
 def _sentence_containing(fact: Fact, chunks: list[str]) -> str | None:

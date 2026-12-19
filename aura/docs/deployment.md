@@ -1,7 +1,26 @@
 # Deployment — architecture, cost and operations
 
-Target environment: the hackathon AWS account, region **ap-south-1 (Mumbai)**,
-total budget **$100**, target spend **under $90**.
+> ## ⏸️ STATUS: DEFERRED — not in use for Round 3
+>
+> The AUreka 2026 organisers have confirmed that **infrastructure is not
+> provided by default during Round 3**. It is available on a justified request
+> subject to approval, and to teams qualifying for the Finale; anything
+> provisioned for Round 3 is **decommissioned on 31 December 2026**.
+>
+> AUra therefore runs **entirely locally** for Round 3. See
+> [`REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md`](../REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md)
+> and the local quickstart in the README. **No AWS account, SSO login, EC2
+> instance or Bedrock credential is needed to run, demonstrate or test AUra.**
+>
+> **Nothing in this document has been deleted or weakened.** The Bedrock
+> provider, deployment scripts, production compose, SSM integration, backup and
+> restore scripts, cost model and monitoring configuration are all intact and
+> stay accurate, so this plan can be executed on approval or on reaching the
+> Finale without redoing the work. Treat everything below as *ready and
+> waiting*, not as *current*.
+
+Target environment, **when it is approved**: the hackathon AWS account, region
+**ap-south-1 (Mumbai)**, total budget **$100**, target spend **under $90**.
 
 **Nothing in this document has been deployed.** It is the proposal required
 before billable resources are created, plus the operational material that goes
