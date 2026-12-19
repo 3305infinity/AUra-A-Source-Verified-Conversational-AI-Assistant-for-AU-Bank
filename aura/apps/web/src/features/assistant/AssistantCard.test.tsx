@@ -326,4 +326,63 @@ describe('AssistantCard', () => {
       expect(screen.getByText(assumption)).toBeInTheDocument()
     })
   })
+
+  /**
+   * The workflow message is built from stored chunk text for an
+   * evidence-backed answer, and crawled or uploaded Markdown keeps its syntax
+   * in the chunk. A plain `<p>` printed that syntax on screen, which is how
+   * `## Example Bank — Sample Schedule of Charges` reached the demo.
+   */
+  describe('the workflow message is rendered, not printed', () => {
+    it('renders a heading without its hashes', () => {
+      renderCard(
+        makeAssistantResponse({
+          message: '## Schedule of Charges\n\nThe annual fee is 199.',
+          answer: null,
+        }),
+      )
+
+      expect(screen.getByText('Schedule of Charges')).toBeInTheDocument()
+      expect(document.body.textContent).not.toContain('##')
+    })
+
+    it('renders inline emphasis without its asterisks', () => {
+      renderCard(
+        makeAssistantResponse({ message: '**Important:** the fee is 199.', answer: null }),
+      )
+
+      expect(screen.getByText('Important:')).toBeInTheDocument()
+      expect(document.body.textContent).not.toContain('**')
+    })
+
+    it('renders a markdown table as a table', () => {
+      renderCard(
+        makeAssistantResponse({
+          message: '| Charge | Amount |\n| --- | --- |\n| Annual maintenance | 123 |',
+          answer: null,
+        }),
+      )
+
+      expect(screen.getByRole('table')).toBeInTheDocument()
+      expect(screen.getByRole('cell', { name: 'Annual maintenance' })).toBeInTheDocument()
+    })
+
+    it('preserves currency, numbers and Unicode exactly', () => {
+      const message = 'वार्षिक शुल्क Rs. 1,234.50 है और यह 7.25% पर आधारित है।'
+      renderCard(makeAssistantResponse({ message, answer: null }))
+
+      expect(screen.getByText(message)).toBeInTheDocument()
+    })
+
+    it('does not print the message twice when it restates the answer', () => {
+      // The answer card owns the cited version; showing both would put the
+      // uncited concatenation above the citations.
+      const text = 'The annual fee is 199 rupees.'
+      renderCard(
+        makeAssistantResponse({ message: text, answer: makeAnswer({ text, claims: [] }) }),
+      )
+
+      expect(screen.getAllByText(text)).toHaveLength(1)
+    })
+  })
 })

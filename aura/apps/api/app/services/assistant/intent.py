@@ -37,6 +37,7 @@ import enum
 import re
 from dataclasses import dataclass
 
+from app.services.answers.messages import MessageKey
 from app.services.answers.scope import ScopeVerdict, classify_scope
 
 __all__ = ["Intent", "IntentDecision", "classify_intent"]
@@ -63,6 +64,10 @@ class IntentDecision:
     #: never quotes the question — a banking question can carry an account
     #: number and this string reaches logs.
     reason: str
+    #: Which refusal to render, when `intent` is `OUT_OF_SCOPE`. `None` means
+    #: the default out-of-domain wording, so every existing construction of
+    #: this dataclass keeps its current behaviour.
+    refusal_key: MessageKey | None = None
 
 
 # See the note in `scope.py`: Python's `\b` is defined against `\w`, which
@@ -316,6 +321,16 @@ def classify_intent(
         return IntentDecision(Intent.ACCOUNT_HANDOFF, "account-specific request")
     if scope.verdict is ScopeVerdict.OUT_OF_DOMAIN:
         return IntentDecision(Intent.OUT_OF_SCOPE, "outside banking information")
+    # Reuses the existing refusal workflow and `AssistantStatus.REFUSED`
+    # rather than adding a response shape: the client already renders this
+    # state. Only the message differs, carried on the decision so the refusal
+    # node does not have to re-derive why it is refusing.
+    if scope.verdict is ScopeVerdict.HARMFUL:
+        return IntentDecision(
+            Intent.OUT_OF_SCOPE,
+            "request cannot be assisted with",
+            refusal_key=MessageKey.HARMFUL_REQUEST,
+        )
 
     # 2. Calculators, but only when a number is actually being asked for.
     #    Supplying a complete set of inputs is itself that request: nobody

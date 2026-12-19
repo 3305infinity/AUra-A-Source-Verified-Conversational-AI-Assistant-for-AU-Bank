@@ -37,7 +37,7 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
+from app.core.config import CorpusMode, Settings
 from app.core.logging import get_logger
 from app.db.models import Chunk, Document, Source, SourceVersion
 from app.services.embeddings.factory import get_embedding_provider
@@ -51,6 +51,7 @@ from app.services.retrieval.evidence import (
     SufficiencyThresholds,
     assess_evidence,
 )
+from app.services.retrieval.filters import join_visibility, visible_chunk_predicate
 from app.services.retrieval.fusion import FusedCandidate, reciprocal_rank_fusion
 from app.services.retrieval.keyword import KeywordRetriever
 from app.services.retrieval.rerank.base import Reranker, RerankError, RerankOutcome
@@ -92,8 +93,19 @@ class RetrievalService:
     ) -> None:
         self._session = session
         self._settings = settings
-        self._keyword = KeywordRetriever(session, fts_config=settings.retrieval_fts_config)
-        self._dense = DenseRetriever(session, get_embedding_provider(settings))
+        # Read once, here, so both retrievers and the hydration query cannot
+        # disagree about which corpus this request is allowed to see.
+        self._corpus_mode = settings.effective_corpus_mode
+        self._keyword = KeywordRetriever(
+            session,
+            fts_config=settings.retrieval_fts_config,
+            corpus_mode=self._corpus_mode,
+        )
+        self._dense = DenseRetriever(
+            session,
+            get_embedding_provider(settings),
+            corpus_mode=self._corpus_mode,
+        )
         self._reranker = reranker if reranker is not None else get_reranker(settings)
 
     @property
@@ -104,6 +116,30 @@ class RetrievalService:
             min_dense_similarity=self._settings.evidence_min_dense_similarity,
             weak_dense_similarity=self._settings.evidence_weak_dense_similarity,
         )
+
+    @property
+    def corpus_mode(self) -> CorpusMode:
+        return self._corpus_mode
+
+    async def authorised_corpus_is_empty(self, owner_id: uuid.UUID) -> bool:
+        """Whether this tenant has anything retrievable at all, right now.
+
+        Asked only when a question has already failed to retrieve anything,
+        so it never runs on the answering path. The distinction it draws
+        matters to the person who asked: "we have no authorised documents
+        indexed" and "we have documents and none of them cover this" are
+        different facts, and only one of them is worth rephrasing a question
+        over. Before this, both produced the same sentence.
+
+        `EXISTS` rather than `COUNT`: the answer is a yes/no, and on a corpus
+        of any size counting every visible row to learn whether there is one
+        is work nobody asked for.
+        """
+        statement = join_visibility(select(Chunk.id)).where(
+            visible_chunk_predicate(owner_id, self._corpus_mode)
+        )
+        found = await self._session.scalar(select(statement.exists()))
+        return not bool(found)
 
     async def retrieve(self, request: RetrievalRequest, owner_id: uuid.UUID) -> RetrievalResponse:
         settings = self._settings
@@ -208,10 +244,12 @@ class RetrievalService:
     ) -> dict[uuid.UUID, Any]:
         """Fetch chunk text and provenance for a shortlist.
 
-        The tenant filter is repeated here even though every id came from a
-        tenant-filtered query. It costs nothing and means this method is safe
-        in isolation: a future caller that passes ids from somewhere less
-        careful still cannot read across tenants.
+        The visibility rules are repeated here even though every id came from
+        a query that already applied them. It costs nothing and means this
+        method is safe in isolation: a future caller that passes ids from
+        somewhere less careful still cannot read across tenants, and cannot
+        pull an unapproved document's text back in after the corpus filter
+        excluded it from both retrievers.
         """
         chunk_ids = [c.chunk_id for c in candidates]
         statement = (
@@ -227,6 +265,8 @@ class RetrievalService:
                 Chunk.owner_id,
                 Document.id.label("document_id"),
                 Document.title.label("document_title"),
+                Document.original_filename.label("document_filename"),
+                Document.updated_at.label("indexed_at"),
                 Document.version.label("document_version"),
                 Document.source_id,
                 Document.source_version_id,
@@ -251,7 +291,10 @@ class RetrievalService:
                 Source,
                 and_(Document.source_id == Source.id, Document.owner_id == Source.owner_id),
             )
-            .where(Chunk.id.in_(chunk_ids), Chunk.owner_id == owner_id)
+            .where(
+                Chunk.id.in_(chunk_ids),
+                visible_chunk_predicate(owner_id, self._corpus_mode),
+            )
         )
         rows = (await self._session.execute(statement)).all()
         return {row.id: row for row in rows}
@@ -321,6 +364,8 @@ class RetrievalService:
             source_version_id=getattr(row, "source_version_id", None),
             source_url=source_url,
             document_title=title,
+            document_filename=getattr(row, "document_filename", None),
+            indexed_at=getattr(row, "indexed_at", None),
             section_title=getattr(row, "section_title", None),
             page_number=getattr(row, "page_number", None),
             effective_date=getattr(row, "effective_date", None),

@@ -1,10 +1,20 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 
+import { FollowUpSuggestions } from '@/features/assistant/FollowUpSuggestions'
+import { followUpsFor } from '@/features/assistant/followUps'
+import { SourceSelectionContext } from '@/features/sources/context'
+import { collectSources } from '@/features/sources/registry'
 import type { CalculationInputsWrite } from '@/lib/api/assistantTypes'
 import type { Strings } from '@/lib/i18n'
 
 import { AssistantBubble, UserBubble } from './MessageBubble'
-import type { ChatMessage } from './types'
+import { isAssistantMessage, type AssistantMessage, type ChatMessage } from './types'
+
+/** Where a sources panel is open, and on which turn. */
+export interface SourceSelection {
+  messageId: string
+  chunkId: string
+}
 
 /** How close to the bottom still counts as "following the conversation". */
 const FOLLOW_THRESHOLD_PX = 160
@@ -36,13 +46,49 @@ export function MessageList({
   onRetry,
   onSubmitCalculation,
   isSending = false,
+  selectedSource = null,
+  onSelectSource,
+  onAsk,
 }: {
   messages: ChatMessage[]
   strings: Strings
   onRetry: (messageId: string) => void
   onSubmitCalculation: (messageId: string, calculation: CalculationInputsWrite) => void
   isSending?: boolean
+  selectedSource?: SourceSelection | null
+  /**
+   * Omitted by the widget shell, which has no room for a sources column. Its
+   * absence is what makes citation markers fall back to the inline
+   * disclosure instead of becoming dead buttons.
+   */
+  onSelectSource?: (selection: SourceSelection) => void
+  /** Submits a follow-up suggestion through the normal send path. */
+  onAsk?: (question: string) => void
 }) {
+  // One citation registry per assistant turn. Numbering is per-answer, so a
+  // marker [2] always means the second distinct source *of that answer* — not
+  // the second source in the thread.
+  const registries = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof collectSources>>()
+    for (const message of messages) {
+      if (message.role === 'assistant') {
+        map.set(message.id, collectSources((message as AssistantMessage).response))
+      }
+    }
+    return map
+  }, [messages])
+
+  // Follow-ups belong to the newest completed turn only.
+  const lastAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+      if (message && isAssistantMessage(message) && message.status === 'complete') {
+        return message.id
+      }
+    }
+    return null
+  }, [messages])
+
   const endRef = useRef<HTMLDivElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const previousCountRef = useRef(messages.length)
@@ -76,20 +122,49 @@ export function MessageList({
         aria-live="polite"
         aria-label="Conversation"
       >
-        {messages.map((message) =>
-          message.role === 'user' ? (
-            <UserBubble key={message.id} message={message} label={strings.you} />
-          ) : (
-            <AssistantBubble
+        {messages.map((message) => {
+          if (message.role === 'user') {
+            return <UserBubble key={message.id} message={message} label={strings.you} />
+          }
+
+          const bubble = (
+            <>
+              <AssistantBubble
+                message={message}
+                strings={strings}
+                onRetry={onRetry}
+                onSubmitCalculation={onSubmitCalculation}
+                isSending={isSending}
+              />
+              {onAsk && message.id === lastAssistantId && (
+                <FollowUpSuggestions
+                  followUps={followUpsFor(message.response)}
+                  onAsk={onAsk}
+                  disabled={isSending}
+                  label={strings.followUpsLabel}
+                />
+              )}
+            </>
+          )
+
+          if (!onSelectSource) return <div key={message.id}>{bubble}</div>
+
+          const entries = registries.get(message.id) ?? []
+          return (
+            <SourceSelectionContext.Provider
               key={message.id}
-              message={message}
-              strings={strings}
-              onRetry={onRetry}
-              onSubmitCalculation={onSubmitCalculation}
-              isSending={isSending}
-            />
-          ),
-        )}
+              value={{
+                indexOf: (chunkId) =>
+                  entries.find((entry) => entry.key === chunkId)?.index ?? null,
+                select: (chunkId) => onSelectSource({ messageId: message.id, chunkId }),
+                selectedKey:
+                  selectedSource?.messageId === message.id ? selectedSource.chunkId : null,
+              }}
+            >
+              {bubble}
+            </SourceSelectionContext.Provider>
+          )
+        })}
         <div ref={endRef} />
       </div>
     </div>

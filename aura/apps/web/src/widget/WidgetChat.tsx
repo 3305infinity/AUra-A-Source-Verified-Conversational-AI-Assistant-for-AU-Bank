@@ -59,6 +59,8 @@ export function WidgetChat({
               onCancel={chat.cancel}
               onRetry={chat.retry}
               onSubmitCalculation={chat.submitCalculation}
+              language={language}
+              compact
             />
           </div>
         </div>

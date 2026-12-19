@@ -58,32 +58,77 @@ multilingual answering, the widget and the admin plane all run on this machine.
 | Transcription / OCR | on-device or disabled | no |
 | Bedrock | optional, opt-in, **off** | yes — deferred |
 
-AWS deployment is **DEFERRED, not removed**: the Bedrock provider, deploy
-scripts, production compose, SSM wiring, backup/restore and cost model are all
-intact. See [docs/deployment.md](docs/deployment.md) and
+AWS deployment is **DESIGNED FOR FINALE — NOT DEPLOYED**. No AWS account or
+sandbox has been requested, no AWS credential exists on this machine, no AWS
+API has ever been called and no charge has been incurred. The cloud
+architecture, deployment, backup, rollback and alarm configuration are a
+*design*; the Bedrock provider, deploy scripts, production compose, SSM wiring,
+backup/restore and cost model are all intact and preserved for that phase.
+**Every cost figure in those documents is an ESTIMATE from the public AWS
+price list, never a measured bill.** See [docs/deployment.md](docs/deployment.md),
+[REQUEST_Y_AWS_PREFLIGHT_REPORT.md](REQUEST_Y_AWS_PREFLIGHT_REPORT.md) and
 [REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md](REQUEST_ZR_ROUND3_LOCAL_FIRST_REPORT.md).
 
+**Authorised AU Bank content is not indexed.** Discovery works against the
+bank's live sitemaps (3,394 URLs classified), but every content fetch is
+refused at the edge with HTTP 403 while `robots.txt` permits the crawl. The
+assistant reports `awaiting_content` and abstains rather than inventing
+answers. Performance figures that exist are **LOCAL MEASUREMENTS** on a
+laptop against a labelled sample corpus — see
+[docs/load-testing.md](docs/load-testing.md) and
+[docs/access-request.md](docs/access-request.md).
+
 ### Local quickstart
+
+One-time setup:
 
 ```bash
 cd aura
 python3.11 -m venv .venv && source .venv/bin/activate   # Windows: .venv/Scripts/activate
 pip install -e ".[dev]"
 cp .env.example .env                 # ships AURA_ANSWER_PROVIDER=extractive
-
-docker compose up -d                 # Postgres :5433, Redis :6380
-alembic upgrade head
-
+(cd apps/web && npm install)
 python scripts/download_model.py     # BGE-M3 once, ~2.2 GB. Never at startup.
-
-uvicorn app.main:app --app-dir apps/api --port 8000
-celery -A app.worker:celery_app worker -Q aura-ingestion --concurrency 1   # ingestion
-cd apps/web && npm install && npm run dev                                   # :5173
 ```
 
-Wait for `/health/ready` to report `ready` before asking anything — the
-embedding model takes roughly **60–80 s** to load, and readiness reports
-`initialising` until it has actually produced a vector of the right width.
+Then, to start everything:
+
+```bash
+./scripts/dev_up.sh
+```
+
+That brings up PostgreSQL + pgvector and Redis from `docker-compose.yml`
+(waiting on their real healthchecks, not just "container running"), applies
+migrations to both the `aura` and `aura_test` databases, starts the API and
+**waits for `/health/ready`**, then starts the Celery worker and Vite. Each
+step gates on the previous one, and every failure names the file to look in.
+
+```bash
+./scripts/dev_down.sh              # stop; database volumes are kept
+./scripts/dev_down.sh --volumes    # also delete the data, with confirmation
+```
+
+The script is not a second deployment architecture — it drives the Compose
+file that already existed and host-runs the app services, which is the layout
+this project already chose. Logs land in `var/log/{api,worker,web}.log`.
+
+The first start is slow: the embedding model takes roughly **60–80 s** to
+load, and `dev_up.sh` waits for readiness rather than handing you a server that
+is not yet able to answer. Vite may bind IPv6 only — if `localhost:5173` does
+not load, try `http://[::1]:5173`.
+
+`dev_up.sh` refuses to start a service onto a port that is already occupied,
+rather than launching into the clash and reporting success. If you see
+
+```
+FAILED: Port 5173 is already in use (pid 41180), so web cannot start.
+```
+
+run `./scripts/dev_down.sh` to clear a server left behind by an earlier run, or
+pick different ports with `AURA_DEV_API_PORT` / `AURA_DEV_WEB_PORT`. The check
+exists because "something answers on 5173" cannot tell a freshly started dev
+server from a stale one, and a demo served by yesterday's build is a worse
+failure than a refusal to start.
 
 **The one setting that matters.** `AURA_ANSWER_PROVIDER` defaults to
 `disabled` in code, which returns retrieved evidence with *no composed answer*
@@ -189,6 +234,7 @@ python scripts/download_model.py --whisper --whisper-model small
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/health/live`, `/health/ready` | Unauthenticated |
+| `GET` | `/api/v1/corpus/status` | Corpus readiness and starter questions already verified against retrieval |
 | `POST` | `/api/v1/documents` | Upload; returns 201 and queues ingestion |
 | `GET` | `/api/v1/documents` | List, paginated |
 | `GET` | `/api/v1/documents/{id}` | Fetch one |
@@ -321,6 +367,26 @@ model quality.
   and a transcript that lands in the textarea for review. **Nothing is ever
   auto-submitted and no audio leaves the host.**
 
+### Starter questions are derived and verified, never written
+
+`GET /api/v1/corpus/status` tells the welcome screen what the corpus can
+actually answer. It derives candidate questions from the section headings of
+indexed documents, then puts each one through the **real hybrid retrieval
+path** and keeps only those that reach non-abstaining evidence. A question the
+corpus cannot answer is never offered.
+
+A document counts towards that only if its source is APPROVED *and* its
+canonical URL still passes the live approved-source allowlist. Test fixtures
+and uploads with no provenance are reported separately as `provisional` and
+are never counted as knowledge — so a synthetic fixture cannot become a
+demonstrated banking fact.
+
+With nothing authorised indexed, the state is `awaiting_content`, the
+suggestion list is empty, and the UI says the knowledge base is awaiting
+authorised content. There is deliberately no hand-written fallback list: the
+previous build shipped six hard-coded chips, and against the corpus that
+actually existed five of them returned `insufficient_evidence`.
+
 ### Implemented but unverified
 
 - **OCR** — implemented; the tesseract binary is absent on this machine.
@@ -397,10 +463,15 @@ model quality.
 ### Blocked
 
 - **The AU Bank corpus** — **zero pages fetched.** The full ingestion
-  pipeline is built, migrated and tested: a persistent URL inventory (3,403
-  discovered / 828 relevant / 2,575 excluded, each exclusion with a stored
-  reason), batch refresh runs with a database-enforced single-run lock, change
-  detection, a 24-hour scheduler, and an admin control plane and dashboard.
+  pipeline is built, migrated and tested: a persistent URL inventory (re-run
+  against the bank's live sitemaps on 19 Dec 2026: 3,394 discovered / 820
+  relevant / 2,574 excluded, each exclusion with a stored reason), batch
+  refresh runs with a database-enforced single-run lock, change detection, a
+  24-hour scheduler, and an admin control plane and dashboard. Discovery now
+  also links each inventory row to the approved source registered for that
+  URL — without that join every refresh reported zero eligible URLs no matter
+  how many sources an operator had approved, so the corpus could not have
+  filled even with access.
   What it cannot do is read the site. AU Bank's edge returns `403`
   ("Just a moment…", Cloudflare managed challenge) to every content URL, while
   its own `robots.txt` returns `200` and *permits* those paths; the identical
@@ -495,6 +566,9 @@ transfer to real use and which do not.
 | [docs/workflows.md](docs/workflows.md) | The LangGraph graph, the nine banking workflows, routing order, calculation assumptions, the LangSmith decision |
 | [docs/evaluation.md](docs/evaluation.md) | The versioned dataset, provenance rules, methodology, confidence intervals, known failures and the defects evaluation found |
 | [docs/analytics.md](docs/analytics.md) | Metric definitions, latency and cost measurement, feedback workflow, tenancy and query cost |
+| [docs/load-testing.md](docs/load-testing.md) | **LOCAL MEASUREMENTS** — reproducible concurrent-user test, machine and service configuration, what the numbers do and do not show |
+| [docs/tunnel-demo.md](docs/tunnel-demo.md) | Demonstrating the local stack over Cloudflare Tunnel or ngrok: the one setting that matters, and every origin surface |
+| [ROUND3_SUBMISSION_READINESS.md](ROUND3_SUBMISSION_READINESS.md) | What is verified, estimated, designed-but-not-deployed, and blocked — including the AU Bank content limitation stated plainly |
 | [docs/multilingual.md](docs/multilingual.md) | Hindi and Hinglish: detection, normalisation (not translation), answering, multi-turn across languages, voice input, measured quality, limitations |
 | [docs/widget-integration.md](docs/widget-integration.md) | Embedding the assistant on another site: script tag, npm, configuration reference, isolation, accessibility, CSP, CORS, CDN, local demo, troubleshooting |
 | [docs/widget-security.md](docs/widget-security.md) | The public widget boundary: session model, tenant isolation, rate limiting, origin handling, enumeration, and the risks that remain open |

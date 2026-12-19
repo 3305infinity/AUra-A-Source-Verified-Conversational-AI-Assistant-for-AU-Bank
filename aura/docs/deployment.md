@@ -1,6 +1,17 @@
 # Deployment — architecture, cost and operations
 
-> ## ⏸️ STATUS: DEFERRED — not in use for Round 3
+> ## ⏸️ STATUS: DESIGNED FOR FINALE — NOT DEPLOYED
+>
+> **Nothing in this document has been deployed, provisioned or billed.** No AWS
+> account or sandbox has been requested. Deployment, backup, rollback, alarms
+> and the cloud architecture below are a *design*, verified only as far as
+> scripts that have never been run against a cloud account.
+>
+> **Every cost figure here is an ESTIMATE** derived from the public AWS Price
+> List API, not a measurement of an actual bill. No invoice has ever been
+> produced for this project.
+>
+> Re-stated 2026-12-19 for the Round 3 local-first submission.
 >
 > The AUreka 2026 organisers have confirmed that **infrastructure is not
 > provided by default during Round 3**. It is available on a justified request
@@ -544,6 +555,13 @@ not in SSM or S3 is the model cache, which re-downloads in a few minutes.
 ---
 
 ## 9. Load testing plan
+
+> **This plan has not been executed — there is no deployed stack to run it
+> against.** Load figures that *do* exist are **LOCAL MEASUREMENTS** taken on a
+> developer laptop with `scripts/local_load_test.py`; see
+> [`docs/load-testing.md`](load-testing.md). Those numbers describe one
+> machine under one load and are not production capacity. Do not merge the two
+> sets of figures.
 
 Against the deployed stack, not a health endpoint. Realistic requests: open a
 widget session, start a conversation, ask a real question, read the answer.

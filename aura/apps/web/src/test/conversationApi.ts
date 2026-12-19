@@ -35,7 +35,44 @@ export interface ConversationApiOptions {
   answers?: AssistantResponse[]
   /** Status the *next* message submission fails with, if any. */
   failMessagesWith?: { status: number; body: unknown } | null
+  /**
+   * Corpus status served to the welcome screen and the sidebar.
+   *
+   * Defaults to a corpus that holds verified suggestions, because that is the
+   * state most tests are about. Pass `{ state: 'awaiting_content',
+   * suggestions: [] }` to exercise the empty knowledge base.
+   *
+   * The suggestions here stand in for ones the real backend *derived from
+   * indexed headings and then verified through retrieval*. A test may use any
+   * text; what it must not assume is that some particular question is always
+   * on offer, because on a real corpus that depends on what was indexed.
+   */
+  corpus?: {
+    state?: 'awaiting_content' | 'indexed_without_suggestions' | 'ready'
+    suggestions?: {
+      text: string
+      label: string
+      source_title?: string | null
+      source_url?: string | null
+    }[]
+  }
 }
+
+/** Two chips, shaped exactly as `GET /api/v1/corpus/status` returns them. */
+const DEFAULT_SUGGESTIONS = [
+  {
+    text: 'Tell me about Annual Fees.',
+    label: 'Annual Fees',
+    source_title: 'Schedule of Charges',
+    source_url: 'https://www.au.bank.in/charges',
+  },
+  {
+    text: 'Tell me about Eligibility.',
+    label: 'Eligibility',
+    source_title: 'Schedule of Charges',
+    source_url: 'https://www.au.bank.in/charges',
+  },
+]
 
 let counter = 0
 function nextId(prefix: string): string {
@@ -128,6 +165,24 @@ export function mockConversationApi(options: ConversationApiOptions = {}) {
     const segments = url.pathname.replace(/^\/api\/v1\/conversations\/?/, '').split('/')
     const id = segments[0] || null
     const isMessages = segments[1] === 'messages'
+
+    // --- corpus status ----------------------------------------------------
+    // Fired on mount by the welcome screen and the sidebar, before any
+    // conversation call. Served here rather than in each test because every
+    // rendered app makes it.
+    if (url.pathname === '/api/v1/corpus/status') {
+      const suggestions = options.corpus?.suggestions ?? DEFAULT_SUGGESTIONS
+      return json({
+        state: options.corpus?.state ?? (suggestions.length > 0 ? 'ready' : 'awaiting_content'),
+        authorised_documents: suggestions.length > 0 ? 1 : 0,
+        authorised_chunks: suggestions.length,
+        provisional_documents: 0,
+        provisional_chunks: 0,
+        last_indexed_at: suggestions.length > 0 ? '2026-12-19T00:00:00Z' : null,
+        approved_domains: ['www.au.bank.in'],
+        suggestions,
+      })
+    }
 
     if (!url.pathname.startsWith('/api/v1/conversations')) {
       throw new Error(`unexpected request: ${method} ${path}`)

@@ -385,3 +385,110 @@ class TestInventoryAccounting:
         # Nothing has been fetched, and the count says so.
         assert await repository.count_crawled(owner) == 0
         assert await repository.count_awaiting_approval(owner) == 3
+
+
+class TestApprovalsReachTheInventory:
+    """The join between an administrator's approval and the URL it was about.
+
+    `next_for_crawl` requires `source_id`, and nothing in the application ever
+    set it outside a test. The live consequence was a tenant with 195 approved
+    AU Bank sources whose every refresh reported zero eligible URLs, so the
+    corpus could not fill at all.
+    """
+
+    async def _row(self, session, owner_id: uuid.UUID, url: str):  # type: ignore[no-untyped-def]
+        row, _created = await DiscoveredUrlRepository(session).upsert(
+            owner_id=owner_id,
+            canonical_url=url,
+            original_url=url,
+            discovery_method="test",
+            content_kind=UrlContentKind.HTML,
+            inclusion=UrlInclusion.INCLUDED,
+            exclusion_reason=None,
+            priority=10,
+        )
+        return row
+
+    def _source(
+        self,
+        owner_id: uuid.UUID,
+        url: str,
+        *,
+        status: ApprovalStatus = ApprovalStatus.APPROVED,
+        is_active: bool = True,
+    ) -> Source:
+        return Source(
+            owner_id=owner_id,
+            canonical_url=url,
+            title="AU Bank page",
+            source_type=SourceType.WEB_PAGE,
+            approval_status=status,
+            is_active=is_active,
+            domain="www.au.bank.in",
+        )
+
+    async def test_an_approved_source_makes_its_url_crawlable(self, db_session, owner):
+        url = "https://www.au.bank.in/debit-card-services"
+        row = await self._row(db_session, owner, url)
+        db_session.add(self._source(owner, url))
+        await db_session.flush()
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.next_for_crawl(owner, limit=10) == []
+
+        linked = await repository.attach_approved_sources(owner)
+
+        assert linked == 1
+        queued = await repository.next_for_crawl(owner, limit=10)
+        assert [q.id for q in queued] == [row.id]
+
+    async def test_a_pending_source_does_not_make_its_url_crawlable(self, db_session, owner):
+        """Linking must not become a back door around the approval gate."""
+        url = "https://www.au.bank.in/not-yet-approved"
+        await self._row(db_session, owner, url)
+        db_session.add(self._source(owner, url, status=ApprovalStatus.PENDING))
+        await db_session.flush()
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.attach_approved_sources(owner) == 0
+        assert await repository.next_for_crawl(owner, limit=10) == []
+
+    async def test_a_paused_source_is_not_linked(self, db_session, owner):
+        """Approved but switched off is still off."""
+        url = "https://www.au.bank.in/paused"
+        await self._row(db_session, owner, url)
+        db_session.add(self._source(owner, url, is_active=False))
+        await db_session.flush()
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.attach_approved_sources(owner) == 0
+
+    async def test_another_tenants_approval_does_not_link_my_url(
+        self, db_session, owner, other_owner
+    ):
+        url = "https://www.au.bank.in/shared-path"
+        await self._row(db_session, owner, url)
+        db_session.add(self._source(other_owner, url))
+        await db_session.flush()
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.attach_approved_sources(owner) == 0
+        assert await repository.next_for_crawl(owner, limit=10) == []
+
+    async def test_a_url_with_no_source_stays_awaiting_approval(self, db_session, owner):
+        await self._row(db_session, owner, "https://www.au.bank.in/orphan")
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.attach_approved_sources(owner) == 0
+        assert await repository.count_awaiting_approval(owner) == 1
+
+    async def test_running_it_twice_links_nothing_new(self, db_session, owner):
+        """Every refresh calls this; the second run must be a no-op."""
+        url = "https://www.au.bank.in/idempotent"
+        await self._row(db_session, owner, url)
+        db_session.add(self._source(owner, url))
+        await db_session.flush()
+
+        repository = DiscoveredUrlRepository(db_session)
+        assert await repository.attach_approved_sources(owner) == 1
+        assert await repository.attach_approved_sources(owner) == 0

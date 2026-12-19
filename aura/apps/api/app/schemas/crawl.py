@@ -136,6 +136,11 @@ class CorpusOverview(BaseModel):
     #: invisible, and the first thing an operator asks about.
     exclusion_breakdown: dict[str, int]
     category_breakdown: dict[str, int]
+    #: HTTP status -> count, over URLs that are currently failing. Separates
+    #: "the sitemap lists pages that are gone" (404) from "the site is
+    #: refusing this crawler" (403), which need different operator action.
+    #: `no_response` covers transport failures that never got a status.
+    failure_breakdown: dict[str, int]
     #: Approved sources whose last successful crawl is older than the refresh
     #: interval, or that have never been crawled at all.
     stale_sources: int

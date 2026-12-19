@@ -121,6 +121,8 @@ export interface CorpusOverview {
   running_refresh: RefreshRun | null
   exclusion_breakdown: Record<string, number>
   category_breakdown: Record<string, number>
+  /** HTTP status -> count over URLs that are currently failing. */
+  failure_breakdown: Record<string, number>
   stale_sources: number
 }
 

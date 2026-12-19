@@ -54,6 +54,7 @@ class ErrorCode(str, enum.Enum):
     RATE_LIMITED = "rate_limited"
     UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
     PAYLOAD_TOO_LARGE = "payload_too_large"
+    INVALID_HOST = "invalid_host"
 
     # --- Providers ---
     PROVIDER_UNAVAILABLE = "provider_unavailable"

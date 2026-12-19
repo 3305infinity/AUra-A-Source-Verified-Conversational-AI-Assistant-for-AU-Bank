@@ -4,7 +4,14 @@
 # `latest/` is the exception and is committed: the report in docs/evaluation.md
 # quotes it, and a quoted figure with no artefact behind it is a figure nobody
 # can check.
+#
+# `load/` is committed for the same reason: docs/load-testing.md quotes its
+# throughput and percentile figures, and each file records the machine and
+# service configuration they were measured on. Without the artefact the table
+# is a claim rather than a measurement.
 *
 !.gitignore
 !latest/
 !latest/**
+!load/
+!load/**

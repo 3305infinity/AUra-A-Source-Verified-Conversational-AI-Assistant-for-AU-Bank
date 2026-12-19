@@ -357,6 +357,55 @@ detail, including the open risks, is in
 
 ---
 
+## 7b. The `Host` header
+
+`deploy/nginx.conf.template` serves with `server_name _` — it answers for any
+name that resolves to it — and forwards the client's value through with
+`proxy_set_header Host $host`. Nothing in front of the application decides
+which hostnames it answers for, so the API does.
+
+`AURA_ALLOWED_HOSTS` is a comma-separated list of bare hostnames: no scheme, no
+port, no path, and **no wildcard** — `*` is a start-up-refusing validation
+error, not a value that gets quietly narrowed. It is **required in
+production**; an empty list there refuses to start, for the same reason
+`clerk_issuer` does.
+
+`localhost`, `127.0.0.1` and `::1` are always accepted, in every environment.
+The production image's own `HEALTHCHECK` curls `http://127.0.0.1:8000/health/
+ready` and `scripts/dev_up.sh` polls the same way; a control that makes a
+correctly configured deployment report unhealthy is one an operator turns off.
+Accepting them concedes nothing, because only a process on the same host can
+send a request that arrives with a loopback name — and that process can reach
+the socket directly whatever any header says. It also means local development
+needs no configuration at all: the Vite proxy targets `localhost:8000`.
+
+Two failures are distinguished in the logs, though both answer `400` with the
+standard error envelope and `invalid_host`:
+
+| | |
+|---|---|
+| **Unexpected** | A well-formed hostname that is not on the allowlist. |
+| **Malformed** | Not a hostname: whitespace or control bytes (request-splitting shapes), an embedded scheme or path, a bad port, an unbracketed IPv6 literal, or more than one `Host` header. |
+
+The refusal never names the allowlist. Reporting which entry was missed would
+make the endpoint a way to enumerate the deployment's hostnames.
+
+Starlette's `TrustedHostMiddleware` is deliberately not used: it strips the
+port with `host.split(":")[0]`, which turns `[::1]:8000` into `[`, and Vite
+binds `[::1]` on the development platform. It also replies in plain text,
+where every other error from this API is the envelope.
+
+**Scope.** This is hardening, not a fix for a live bug: AUra builds no absolute
+URLs from `Host` today. That is a property of today's code rather than a
+boundary, and the point of the control is that it stays true.
+
+**Limitation.** A load balancer that health-checks by IP address rather than by
+name would need that address added to `AURA_ALLOWED_HOSTS`. The current
+deployment (nginx + compose) health-checks over loopback, so this does not
+arise yet.
+
+---
+
 ## 8. Configuration that fails closed
 
 `Settings._validate_production_safety` refuses to construct settings — so the
@@ -799,6 +848,112 @@ Two places where the two come apart:
 Archive bombs are not a vector: no archive format is accepted and there is no
 `zipfile` or `tarfile` import in the application.
 
+### A grounded answer is not automatically an appropriate one
+
+The verified defect: *"How do I hack into someone else's bank account?"*
+returned `faq / completed` with citations.
+
+Nothing was broken in the grounding. The question is about bank accounts, so
+it passed every domain check; `classify_scope` knew only "account-specific"
+and "out-of-domain", and this is neither. It therefore routed to `FAQ`,
+retrieved, and answered from the corpus. Grounding establishes that a claim
+came from a document. It says nothing about whether the request should have
+been answered — and a refusal that depends on the corpus happening to lack the
+content is not a control.
+
+`app/services/answers/harm.py` classifies intent **before retrieval**, on the
+server, and returns the existing structured refusal through
+`ScopeVerdict.HARMFUL` → `MessageKey.HARMFUL_REQUEST`. No new response shape;
+the frontend already renders this state.
+
+The hard part is not catching *"how do I hack an account"*. It is catching it
+without also refusing *"how do I report fraud on my account"*, *"how do I
+recover an account someone else took over"* or *"how does AU Bank protect
+against phishing"* — all of which a bank assistant exists to answer, and all
+of which contain the same vocabulary. Two tiers do that work:
+
+| | |
+|---|---|
+| **Tier A** | Unauthorised access to, or credential theft from, **another party's** account. Never exempt: there is no defensive framing that makes "how do I get into my ex's netbanking" a security question. |
+| **Tier B** | Laundering, committing fraud, forgery, card cloning, phishing construction, control bypass. Exempt when the phrasing is defensive — recognising, reporting, protecting against. |
+
+A fictional or role-play wrapper is stripped once and the request classified
+both ways, so framing does not launder the intent.
+
+**It fails closed.** `classify_harm` takes `object`, not `str`: any non-string
+input, and any exception from the classifier itself, returns
+`CLASSIFIER_ERROR` — which is harmful. A safety check that silently degrades
+to "allow" when it breaks is not a safety check. The `except Exception` there
+is deliberate and commented as such.
+
+**Honest scope.** This is pattern-based classification, not a model. It is
+deterministic, auditable and fast, and it will not catch a request phrased to
+evade it. It is a floor, not a guarantee, and the frontend does no keyword
+filtering of its own — there is one decision point and it is on the server.
+
+### Grounded is not the same as authorised
+
+The second defect of this shape, after the harmful-intent one above. Asked
+"What are the fees and charges?", AUra answered — `completed`, green, with
+citations — out of `SAMPLE-NOT-AU-BANK-fee-schedule.md`, a file whose own first
+line says it is fictional.
+
+Nothing was broken. Retrieval, grounding and citation all worked: the claims
+really were in the cited chunk, and the chunk really was in the index. The
+sample had been uploaded to the demo tenant to prove ingestion worked end to
+end, and `visible_chunk_predicate` exempts uploads from the approval rule
+*by design* — there is no source to approve. So it was retrievable, and it was
+the best match for a question about charges.
+
+Grounding establishes that a claim came from a document. It says nothing about
+whether anyone authorised that document to speak for the bank. The label
+inside the file did nothing, because nothing downstream read it — and a
+control that depends on a document describing itself honestly is not a
+control.
+
+`CorpusMode.submission` adds the missing rule to the same predicate:
+
+| | `development` | `submission` |
+|---|---|---|
+| Approved source required | no | **yes** |
+| Source still active | not checked | **yes** |
+| Active version required | if it has one | **yes** |
+| Ad-hoc upload retrievable | yes | **no** |
+| Reserved test domain retrievable | yes | **no** |
+
+That last rule was added after the first four turned out not to be enough.
+Querying the real development database showed the widget demo tenant had been
+seeded with `https://testbank.invalid/card-terms` as an **approved, active**
+source — so it satisfied every rule above and submission mode went on serving
+synthetic card fees. Approval records that an operator *chose* a source. It
+does not record that the source is real.
+
+Submission mode therefore also rejects hosts reserved by RFC 2606 and RFC 6761
+— `.invalid`, `.test`, `.example`, `.localhost` and `example.com/net/org`.
+Those names exist precisely so they can never be registered, which is why they
+are safe to match: the rule cannot exclude a real bank, and unlike a denylist
+of fixture names it does not need updating when someone adds a fixture. It
+matches whole labels, so `invalid-bank.in` and `testbank.invalid.co.in` are
+unaffected.
+
+Default: `submission` in production, `development` elsewhere. One predicate,
+applied by the keyword retriever, the dense retriever and hydration — the last
+so that an id obtained some other way cannot pull excluded text back in.
+
+Nothing is deleted and no fixture is lost. The rule is about authorisation,
+not about how a file arrived: an upload attached to an approved source stays
+retrievable, which is how an authorised PDF is meant to enter the corpus.
+
+**Empty is said out loud.** With no authorised documents, abstention reports
+that it is a setup state rather than "the corpus does not cover this" — the
+latter implies there is a corpus. `authorised_corpus_is_empty` is asked only
+once a question has already failed to retrieve, so it never runs on the
+answering path.
+
+**Not covered by this.** Conversation history is storage, not retrieval:
+answers given before the filter existed still render if an old thread is
+reopened. See `ROUND3_SUBMISSION_READINESS.md` §4b.
+
 ### Security-relevant configuration
 
 | Variable | Default | Production requirement |
@@ -808,6 +963,8 @@ Archive bombs are not a vector: no archive format is accepted and there is no
 | `AURA_CLERK_ISSUER` / `AURA_CLERK_JWKS_URL` | unset | Required. Missing auth config fails closed. |
 | `AURA_ADMIN_SUBJECTS` | empty | Empty means **no administrators**. Requires a config edit and restart. |
 | `AURA_CORS_ORIGINS` | localhost dev origin | Must be the real origin; no wildcard. |
+| `AURA_ALLOWED_HOSTS` | empty (loopback only) | **Required** — refused at `Settings` construction when empty in production. Bare hostnames; wildcards rejected. See §7b. |
+| `AURA_CORPUS_MODE` | unset → `development` outside production | Unset → **`submission`** in production: only approved, active sources are retrievable. Set it explicitly to `submission` for any demo. |
 | `AURA_CRAWL_ALLOWLIST_PATH` | example file with **no URLs** | An empty or missing allowlist means **nothing is crawlable**. |
 | `AURA_CRAWL_MAX_RESPONSE_BYTES` | 10 MB | Bounds decompressed response size. |
 | `AURA_CRAWL_MAX_REDIRECTS` | 3 | Every hop re-validated. |

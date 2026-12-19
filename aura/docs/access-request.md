@@ -138,6 +138,43 @@ this request exists instead. All crawling is stopped — see §4.
 
 ## 4. Current state
 
+### Re-verified 19 December 2026
+
+The block was independently re-tested, because an edge rule can change and it
+would be wrong to keep asking for access that is no longer needed. It has not
+changed, and the shape of it is now clearer:
+
+| Request | `curl` | AUra's HTTP client (httpx) |
+|---|---|---|
+| `GET /robots.txt` | 200 | **200** |
+| `GET /sitemap.xml` | 200 | **403** |
+| `GET /` | 200 | **403** |
+| `GET /debit-card-services` | 200 | **403** |
+
+Both clients sent the same User-Agent and the same `Accept` and
+`Accept-Language` headers, over HTTP/1.1, seconds apart. Varying
+`Accept-Encoding`, and dropping the extra headers entirely, changed nothing.
+`robots.txt` is served to both — it is the only path that is.
+
+The live `robots.txt` grants `User-agent: * / Allow: /`, with the only
+site-wide exclusion being `/sample-homepage`; the many `Disallow: /` lines
+belong to named scraper and email-harvester agents, not to us. **The site's
+stated policy permits this crawl. A technical control at the edge prevents
+it.** That gap is precisely what this request asks AU Bank to close.
+
+Discovery was re-run the same day against the bank's live sitemaps: 3,394
+URLs, of which 820 classify as relevant and 2,574 are excluded with a recorded
+reason. Five eligible URLs were attempted at the committed pacing; all five
+returned 403 and the run was stopped. Those five failures are visible on the
+admin dashboard as `HTTP 403: 5`, with a note that retrying will not clear
+them.
+
+**No workaround was attempted.** Matching another client's TLS fingerprint
+would defeat the control rather than satisfy it, and that is not something we
+will do without the bank's permission.
+
+### Standing state
+
 - 195 sources approved, crawling **disabled** on every one of them.
 - 5 sources left pending (support and premium-banking URLs the allowlist
   guard declined).

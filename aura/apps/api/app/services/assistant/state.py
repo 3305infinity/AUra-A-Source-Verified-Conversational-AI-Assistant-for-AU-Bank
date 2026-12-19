@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import TypedDict
 
 from app.services.answers.base import GeneratedAnswer, Language
+from app.services.answers.messages import MessageKey
 from app.services.assistant.calculators.emi import EmiResult
 from app.services.assistant.calculators.fd import CompoundingFrequency, FdResult
 from app.services.assistant.intent import Intent
@@ -113,6 +114,10 @@ class AssistantState(TypedDict, total=False):
     # --- routing, written by the classify node ---
     intent: Intent
     route_reason: str
+    #: Which refusal wording the refusal node should use. Absent for every
+    #: non-refusal route, and absent for an ordinary out-of-domain refusal,
+    #: which keeps its existing default.
+    refusal_key: MessageKey | None
 
     # --- shared retrieval, written by the retrieve node ---
     retrieval: RetrievalResponse | None

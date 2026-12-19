@@ -172,6 +172,35 @@ export function AdminDashboard() {
                 within the refresh interval.
               </p>
             )}
+            {/* A bare failure count cannot be acted on. 403 means the site is
+                refusing this crawler and retrying will not help; 404 means the
+                sitemap lists pages that are gone. Different jobs. */}
+            {/* `?? {}` because the admin decoders are deliberately shallow
+                identity casts, so an API older than this field delivers
+                `undefined` rather than failing at the boundary. A dashboard
+                that white-screens is worse than one missing a panel. */}
+            {Object.keys(overview.failure_breakdown ?? {}).length > 0 && (
+              <div className="mt-2">
+                <ul className="flex flex-wrap gap-2">
+                  {Object.entries(overview.failure_breakdown ?? {}).map(([status, count]) => (
+                    <li
+                      key={status}
+                      className="rounded bg-amber-50 px-2 py-1 text-xs text-amber-800"
+                    >
+                      <span className="font-medium">HTTP {status}</span>: {count}
+                    </li>
+                  ))}
+                </ul>
+                {(overview.failure_breakdown?.['403'] ?? 0) > 0 && (
+                  <p className="mt-2 text-xs text-amber-700">
+                    The site is refusing this crawler (HTTP 403). Retrying will not change
+                    that — the crawler needs to be allowlisted by the site owner, or the
+                    documents supplied directly through an approved import. Until then no
+                    content from this source is indexed.
+                  </p>
+                )}
+              </div>
+            )}
           </Section>
 
           {Object.keys(overview.exclusion_breakdown).length > 0 && (

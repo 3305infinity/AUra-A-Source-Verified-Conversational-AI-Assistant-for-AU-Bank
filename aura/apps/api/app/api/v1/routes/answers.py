@@ -48,6 +48,7 @@ def _citation_to_read(citation: Citation) -> CitationRead:
         chunk_id=citation.chunk_id,
         document_id=citation.document_id,
         document_title=citation.document_title,
+        document_filename=citation.document_filename,
         document_version=citation.document_version,
         source_id=citation.source_id,
         source_version_id=citation.source_version_id,
@@ -56,6 +57,7 @@ def _citation_to_read(citation: Citation) -> CitationRead:
         page_number=citation.page_number,
         effective_date=citation.effective_date,
         retrieved_at=citation.retrieved_at,
+        indexed_at=citation.indexed_at,
         missing_fields=list(citation.missing_fields),
     )
 

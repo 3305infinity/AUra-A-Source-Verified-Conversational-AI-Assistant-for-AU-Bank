@@ -19,6 +19,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import date
+from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,7 +103,12 @@ async def load_synthetic_corpus(
                 title=spec.title,
                 source_type=SourceType.WEB_PAGE,
                 canonical_url=spec.source_url,
-                domain="testbank.invalid",
+                # Derived from the URL rather than hardcoded, so the two
+                # cannot disagree. Every existing fixture is on
+                # testbank.invalid, so this changes nothing for them -- but a
+                # fixture that needs a different host (see the corpus
+                # isolation tests) now gets a domain that matches its URL.
+                domain=urlsplit(spec.source_url).hostname,
                 approval_status=approval_status,
                 is_active=True,
                 crawl_enabled=False,

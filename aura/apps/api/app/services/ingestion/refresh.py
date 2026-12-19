@@ -197,6 +197,13 @@ class RefreshService:
         )
         await self._session.commit()
 
+        # Join the inventory to the approvals an administrator has already
+        # made. Without this a run finds hundreds of included URLs and zero
+        # eligible ones, because eligibility requires a source link and
+        # nothing ever created it.
+        linked = await self._inventory.attach_approved_sources(owner_id)
+        await self._session.commit()
+
         report.urls_discovered = discovery.seen
         report.pdfs_discovered += discovery.pdfs
         logger.info(
@@ -205,6 +212,7 @@ class RefreshService:
             created=discovery.created,
             included=discovery.included,
             excluded=discovery.excluded,
+            linked_to_approved_source=linked,
         )
 
     async def _crawl_batch(

@@ -1,0 +1,76 @@
+{
+  "disclaimer": "LOCAL MEASUREMENTS on a developer machine. Not a production benchmark and not evidence of production capacity.",
+  "machine": {
+    "platform": "Windows-10-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "logical_cpus": 20,
+    "total_ram_gb": 15.6,
+    "python": "3.11.9"
+  },
+  "load": {
+    "concurrency": 4,
+    "rounds_per_user": 5,
+    "total_requests": 20,
+    "duration_seconds": 3.77,
+    "throughput_rps": 5.31
+  },
+  "latency_ms": {
+    "p50": 557.7,
+    "p90": 637.0,
+    "p95": 696.8,
+    "max": 696.8,
+    "mean": 565.1,
+    "samples": 20
+  },
+  "errors": {
+    "count": 0,
+    "rate": 0.0,
+    "by_status": {
+      "200": 20
+    }
+  },
+  "answer_states": {
+    "answered": 17,
+    "partial": 3
+  },
+  "resources_before": {
+    "api_memory_mb": 1253.9,
+    "database": {
+      "active_connections": "7",
+      "max_connections": "100",
+      "shared_buffers": "128MB",
+      "chunks": "4",
+      "embeddings": "4"
+    },
+    "redis": {
+      "used_memory": "1.95M",
+      "connected_clients": "26",
+      "ingestion_queue_depth": "0"
+    }
+  },
+  "resources_after": {
+    "api_memory_mb": 1254.7,
+    "database": {
+      "active_connections": "7",
+      "max_connections": "100",
+      "shared_buffers": "128MB",
+      "chunks": "4",
+      "embeddings": "4"
+    },
+    "redis": {
+      "used_memory": "1.95M",
+      "connected_clients": "26",
+      "ingestion_queue_depth": "0"
+    },
+    "containers": {
+      "aura-postgres": {
+        "cpu": "0.00%",
+        "memory": "95.45MiB / 7.573GiB"
+      },
+      "aura-redis": {
+        "cpu": "0.99%",
+        "memory": "5.449MiB / 7.573GiB"
+      }
+    }
+  }
+}

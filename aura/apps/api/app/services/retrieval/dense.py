@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from sqlalchemy import Float, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import CorpusMode
 from app.core.logging import get_logger
 from app.db.models import Chunk, Embedding
 from app.services.embeddings.base import EmbeddingError, EmbeddingProvider
@@ -56,9 +57,16 @@ class QueryEmbedding:
 class DenseRetriever:
     """Cosine-similarity search within one tenant."""
 
-    def __init__(self, session: AsyncSession, provider: EmbeddingProvider) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        provider: EmbeddingProvider,
+        *,
+        corpus_mode: CorpusMode = CorpusMode.development,
+    ) -> None:
         self._session = session
         self._provider = provider
+        self._corpus_mode = corpus_mode
 
     @property
     def model_name(self) -> str:
@@ -141,7 +149,9 @@ class DenseRetriever:
             )
             .limit(limit)
         )
-        statement = join_visibility(statement).where(visible_chunk_predicate(owner_id))
+        statement = join_visibility(statement).where(
+            visible_chunk_predicate(owner_id, self._corpus_mode)
+        )
 
         rows = (await self._session.execute(statement)).all()
 

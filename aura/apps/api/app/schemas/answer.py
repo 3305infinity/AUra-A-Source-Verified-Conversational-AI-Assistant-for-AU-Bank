@@ -53,6 +53,9 @@ class CitationRead(AuraModel):
     chunk_id: uuid.UUID
     document_id: uuid.UUID
     document_title: str | None
+    #: The stored filename. Always present, and shown only where there is
+    #: no title -- labelled as a filename, because it is one.
+    document_filename: str | None
     document_version: int | None
     source_id: uuid.UUID | None
     source_version_id: uuid.UUID | None
@@ -60,7 +63,11 @@ class CitationRead(AuraModel):
     section_title: str | None
     page_number: int | None
     effective_date: date | None
+    #: When the source page was fetched. Only a crawled version has one.
     retrieved_at: datetime | None
+    #: When our copy was last written. An uploaded document has this even
+    #: though it has no `retrieved_at`.
+    indexed_at: datetime | None
     #: Citation metadata this source cannot supply, named explicitly so a
     #: frontend can show "effective date unavailable" instead of nothing.
     missing_fields: list[str]

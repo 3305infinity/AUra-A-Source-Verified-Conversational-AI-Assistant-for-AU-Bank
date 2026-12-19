@@ -102,6 +102,7 @@ export function decodeCitation(raw: unknown): Citation {
     chunk_id: str(o.chunk_id, 'citation.chunk_id'),
     document_id: str(o.document_id, 'citation.document_id'),
     document_title: strOrNull(o.document_title),
+    document_filename: strOrNull(o.document_filename),
     document_version: numOrNull(o.document_version),
     source_id: strOrNull(o.source_id),
     source_version_id: strOrNull(o.source_version_id),
@@ -110,6 +111,7 @@ export function decodeCitation(raw: unknown): Citation {
     page_number: numOrNull(o.page_number),
     effective_date: strOrNull(o.effective_date),
     retrieved_at: strOrNull(o.retrieved_at),
+    indexed_at: strOrNull(o.indexed_at),
     missing_fields: stringList(o.missing_fields),
   }
 }

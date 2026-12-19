@@ -121,6 +121,17 @@ _STOPWORDS: frozenset[str] = frozenset(
 #: A sentence shorter than this is usually a heading fragment, not a statement.
 _MIN_SENTENCE_CHARS = 25
 
+#: Markdown structure, matched so it can be excluded from claim candidates.
+#: A heading needs a space or end-of-line after the hashes so that a hashtag
+#: or an issue reference ("#2 charges apply") is not mistaken for one.
+_ATX_HEADING_RE = re.compile(r"^#{1,6}(?:\s|$)")
+#: "|---|", "| :--- | ---: |". Requires at least one dash cell.
+_TABLE_DELIMITER_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?$")
+#: Horizontal rules and setext underlines.
+_RULE_RE = re.compile(r"^(?:\*\s*){3,}$|^(?:-\s*){3,}$|^(?:_\s*){3,}$|^={3,}$")
+#: A list marker with no content after it.
+_EMPTY_MARKER_RE = re.compile(r"^(?:[-*+•]|\d+[.)])\s*$")
+
 
 def _tokens(text: str) -> set[str]:
     return {
@@ -128,12 +139,56 @@ def _tokens(text: str) -> set[str]:
     }
 
 
+def _is_structural_markdown(piece: str) -> bool:
+    """True for a line that is document *structure* rather than a statement.
+
+    Crawled and uploaded Markdown keeps its syntax in the stored chunk, and
+    the splitter breaks on newlines, so a heading arrives here looking exactly
+    like a sentence and clears the length floor:
+
+        "### Debit card charges (FICTIONAL)"
+
+    It was then quoted back as a claim, with a citation, as though the
+    document had asserted it. A heading is a label for the statements beneath
+    it; presenting one as a finding is a category error, and the rendered
+    hashes made the answer look broken as well.
+
+    Only structure is matched. A **table data row is deliberately not
+    structural** — `| Annual maintenance | 123 |` carries the fee a user
+    asked for, and dropping it would discard the answer to keep the
+    formatting tidy. Rendering it readably is the front end's job.
+    """
+    stripped = piece.strip()
+    if not stripped:
+        return True
+    # ATX heading: "#", "## ", "### Charges".
+    if _ATX_HEADING_RE.match(stripped):
+        return True
+    # Table delimiter: "|---|:---:|". Carries no content by definition.
+    if _TABLE_DELIMITER_RE.match(stripped):
+        return True
+    # Horizontal rule, and the setext underlines "===" / "---".
+    if _RULE_RE.match(stripped):
+        return True
+    # A bullet or list marker with nothing after it.
+    return bool(_EMPTY_MARKER_RE.match(stripped))
+
+
 def _sentences(text: str) -> list[str]:
     """Split a passage, keeping anything substantial enough to stand alone."""
     pieces = split_sentences(text)
-    kept = [piece for piece in pieces if len(piece) >= _MIN_SENTENCE_CHARS]
-    # A short passage that never splits is still usable whole.
-    return kept or ([text.strip()] if text.strip() else [])
+    kept = [
+        piece
+        for piece in pieces
+        if len(piece) >= _MIN_SENTENCE_CHARS and not _is_structural_markdown(piece)
+    ]
+    if kept:
+        return kept
+    # A short passage that never splits is still usable whole -- unless it is
+    # structure, which is what the filter above just rejected. Falling back to
+    # the raw text there would hand a heading straight back as a claim.
+    whole = text.strip()
+    return [whole] if whole and not _is_structural_markdown(whole) else []
 
 
 class ExtractiveAnswerProvider(AnswerProvider):

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { PanelLeft } from 'lucide-react'
 
 import { Button } from '@/components/ui/Button'
@@ -9,6 +9,8 @@ import { ChatView } from '@/features/chat/ChatView'
 import { useChat } from '@/features/chat/useChat'
 import { Sidebar } from '@/features/sidebar/Sidebar'
 import { AdminDashboard } from '@/features/admin/AdminDashboard'
+import { EmbedDemo } from '@/features/embed/EmbedDemo'
+import { listWidgets } from '@/lib/api/widgets'
 import { WorkflowsPanel } from '@/features/workflows/WorkflowsPanel'
 import { cn } from '@/lib/cn'
 import { stringsFor } from '@/lib/i18n'
@@ -16,6 +18,33 @@ import { useLanguage } from '@/lib/useLanguage'
 
 /** Below this the sidebar becomes an overlay rather than a column. */
 const DESKTOP_BREAKPOINT = 1024
+
+/**
+ * Loads the real embed id before rendering the demo host page.
+ *
+ * A failure is not fatal here: the page still renders and the snippet falls
+ * back to a named placeholder, which is honest about there being no widget
+ * registered rather than printing an id that would not work.
+ */
+function EmbedDemoRoute() {
+  const [widgetId, setWidgetId] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    listWidgets()
+      .then((widgets) => {
+        if (!cancelled) setWidgetId(widgets[0]?.publicId ?? null)
+      })
+      .catch(() => {
+        if (!cancelled) setWidgetId(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  return <EmbedDemo widgetId={widgetId} />
+}
 
 /**
  * Application shell.
@@ -31,6 +60,7 @@ export default function App() {
   const strings = stringsFor(language)
   const chat = useChat(language)
   const navigate = useNavigate()
+  const location = useLocation()
 
   const [isDesktop, setIsDesktop] = useState(
     () => typeof window !== 'undefined' && window.innerWidth >= DESKTOP_BREAKPOINT,
@@ -62,6 +92,18 @@ export default function App() {
     },
     [chat, closeOnMobile, navigate],
   )
+
+  // The embed demo stands in for a customer's website, so it renders without
+  // AUra's own chrome. Framing a "host page" inside this app's sidebar would
+  // show the widget next to the product it is meant to be embedded away from.
+  // Placed after every hook above, so the hook order never varies.
+  if (location.pathname === '/embed-demo') {
+    return (
+      <div className="h-dvh overflow-y-auto bg-surface-sunken">
+        <EmbedDemoRoute />
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-dvh overflow-hidden bg-surface-sunken">
@@ -180,6 +222,8 @@ export default function App() {
                     onCancel={chat.cancel}
                     onRetry={chat.retry}
                     onSubmitCalculation={chat.submitCalculation}
+                    language={language}
+                    onLanguageChange={setLanguage}
                   />
                 )
               }

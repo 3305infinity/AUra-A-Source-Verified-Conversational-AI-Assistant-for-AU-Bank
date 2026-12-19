@@ -1,4 +1,4 @@
-import { Calculator, Landmark } from 'lucide-react'
+import { Calculator, Code2, Landmark } from 'lucide-react'
 
 import type { CalculationInputs, EmiResult, FdResult } from '@/lib/api/assistantTypes'
 
@@ -93,6 +93,16 @@ export function CalculationResult({
           what you meant before relying on the result.
         </p>
       )}
+
+      {/* Provenance. These figures come from the deterministic calculator in
+          `app/services/assistant/calculators/`, not from a language model and
+          not from any AU Bank document — so neither a model's arithmetic nor a
+          published rate is being implied. Stated on the card itself because
+          that is what gets screenshotted and quoted. */}
+      <p className="mt-3 flex items-center gap-1.5 text-[0.6875rem] text-ink-subtle">
+        <Code2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+        Calculated by code, not by AI. Illustrative only — not an official bank quote.
+      </p>
     </section>
   )
 }

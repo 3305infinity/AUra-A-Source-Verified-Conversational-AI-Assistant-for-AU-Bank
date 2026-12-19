@@ -86,10 +86,21 @@ class Evidence:
     source_version_id: uuid.UUID | None = None
     source_url: str | None = None
     document_title: str | None = None
+    #: The stored filename. Always present for a document that exists, so it
+    #: is a real identifier to show when nobody gave the document a title.
+    #: It is *not* a substitute for one: a title is what a document calls
+    #: itself, a filename is what someone saved it as, and the two are
+    #: labelled differently wherever they are shown.
+    document_filename: str | None = None
     section_title: str | None = None
     page_number: int | None = None
     effective_date: date | None = None
+    #: When the *source page* was fetched. Only a crawled version has one.
     retrieved_at: datetime | None = None
+    #: When this document's stored row last changed -- the closest thing to
+    #: "last indexed" that is actually recorded. Distinct from `retrieved_at`,
+    #: which is about the remote page rather than our copy of it.
+    indexed_at: datetime | None = None
     language: str | None = None
     extraction_method: str | None = None
     start_time_seconds: float | None = None

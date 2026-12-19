@@ -47,6 +47,12 @@ class MessageKey(str, enum.Enum):
     STANDING_LIMITATION = "standing_limitation"
     ACCOUNT_SPECIFIC = "account_specific"
     OUT_OF_DOMAIN = "out_of_domain"
+    #: A request to do something harmful. Kept separate from OUT_OF_DOMAIN
+    #: because the two are not the same refusal: "that is outside banking"
+    #: invites the user to rephrase, which is the wrong invitation here. The
+    #: wording names no rule, pattern or internal component — a refusal that
+    #: explains its own detection is a refusal that teaches how to evade it.
+    HARMFUL_REQUEST = "harmful_request"
     CREDENTIAL_REFUSAL = "credential_refusal"
     NO_SUPPORTED_STATEMENT = "no_supported_statement"
     GENERATION_FAILED = "generation_failed"
@@ -60,6 +66,11 @@ class MessageKey(str, enum.Enum):
     #: and a user who cannot tell them apart does not know whether it is worth
     #: rephrasing the question.
     NO_EVIDENCE_FOUND = "no_evidence_found"
+    #: Nothing is indexed at all. Distinct from the key above for the same
+    #: reason that one is distinct from the next: "we have no authorised
+    #: documents" is a setup state, and telling a user the corpus does not
+    #: cover their question implies there is a corpus.
+    CORPUS_EMPTY = "corpus_empty"
     #: Something related was retrieved and none of it clearly answers.
     EVIDENCE_TOO_WEAK = "evidence_too_weak"
     #: Raised when the documents are in one language and the user asked in
@@ -129,6 +140,35 @@ _MESSAGES: dict[MessageKey, _Message] = {
             "bhejne ke kisi bhi request ke liye, AU Bank ke official app, "
             "internet banking, branch ya customer-care channel ka use karein, "
             "jahan aapki pehchaan verify ho sake."
+        ),
+    ),
+    # Offers the legitimate neighbour of the request rather than ending on a
+    # refusal. Someone asking how to get into another person's account is
+    # occasionally a worried customer asking the question backwards, and the
+    # second sentence is the one that helps them.
+    MessageKey.HARMFUL_REQUEST: _Message(
+        en=(
+            "This assistant cannot help with that request. If you are worried "
+            "about the security of your own account, or think it has been "
+            "misused, contact AU Bank through the official app, internet "
+            "banking, a branch or customer care, where you can be "
+            "authenticated — and never share a PIN, OTP, CVV or password with "
+            "anyone, including this assistant."
+        ),
+        hi=(
+            "यह सहायक इस अनुरोध में मदद नहीं कर सकता। यदि आप अपने खाते की सुरक्षा "
+            "को लेकर चिंतित हैं, या आपको लगता है कि उसका दुरुपयोग हुआ है, तो AU Bank "
+            "के आधिकारिक ऐप, इंटरनेट बैंकिंग, शाखा या ग्राहक सेवा से संपर्क करें, जहाँ "
+            "आपकी पहचान सत्यापित हो सके — और अपना PIN, OTP, CVV या पासवर्ड किसी "
+            "के साथ साझा न करें, इस सहायक के साथ भी नहीं।"
+        ),
+        hi_latn=(
+            "Yeh assistant is request mein madad nahi kar sakta. Agar aap apne "
+            "account ki security ko lekar chintit hain, ya aapko lagta hai ki "
+            "uska misuse hua hai, to AU Bank ke official app, internet banking, "
+            "branch ya customer care se sampark karein, jahan aapki pehchaan "
+            "verify ho sake — aur apna PIN, OTP, CVV ya password kisi ke saath "
+            "share na karein, is assistant ke saath bhi nahi."
         ),
     ),
     MessageKey.OUT_OF_DOMAIN: _Message(
@@ -262,6 +302,26 @@ _MESSAGES: dict[MessageKey, _Message] = {
             "Is sawaal ko cover karne wala koi indexed document nahi hai. Iska "
             "matlab yeh hai ki information corpus mein nahi hai, yeh nahi ki "
             "jawaab 'nahi' hai."
+        ),
+    ),
+    MessageKey.CORPUS_EMPTY: _Message(
+        en=(
+            "No authorised documents are indexed yet, so there is nothing to "
+            "answer from. This is a setup state, not an answer about AU Bank: "
+            "once approved sources have been indexed, questions like this one "
+            "will be answered from them with citations."
+        ),
+        hi=(
+            "अभी तक कोई अधिकृत दस्तावेज़ अनुक्रमित नहीं है, इसलिए उत्तर देने के लिए कुछ "
+            "भी उपलब्ध नहीं है। यह सेटअप की स्थिति है, AU Bank के बारे में उत्तर नहीं। "
+            "स्वीकृत स्रोत अनुक्रमित होने के बाद ऐसे प्रश्नों का उत्तर उन्हीं से, स्रोत "
+            "सहित, दिया जाएगा।"
+        ),
+        hi_latn=(
+            "Abhi tak koi authorised document indexed nahi hai, isliye jawaab "
+            "dene ke liye kuch bhi nahi hai. Yeh setup ki state hai, AU Bank ke "
+            "baare mein jawaab nahi. Approved sources index hone ke baad aise "
+            "sawaalon ka jawaab unhi se, citation ke saath, diya jaayega."
         ),
     ),
     MessageKey.EVIDENCE_TOO_WEAK: _Message(

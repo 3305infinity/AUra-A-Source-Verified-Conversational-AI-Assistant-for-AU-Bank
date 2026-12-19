@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, HelpCircle, Route, Scale } from 'lucide-react'
 
+import { Markdown } from '@/components/ui/Markdown'
 import { AnswerCard } from '@/features/answer/AnswerCard'
 import { SafeHandoff } from '@/features/answer/SafeHandoff'
 import {
@@ -124,11 +125,13 @@ export function AssistantCard({
       {isHandoff ? (
         <SafeHandoff message={response.message} />
       ) : (
-        showMessage && (
-          <p className="whitespace-pre-wrap text-[0.9375rem] leading-7 text-ink">
-            {response.message}
-          </p>
-        )
+        showMessage && <Markdown>{response.message}</Markdown>
+        /* Rendered, not printed. For an evidence-backed workflow this string
+           is built from stored chunk text, and crawled or uploaded Markdown
+           keeps its syntax in the chunk -- so a plain `<p>` put `## Schedule
+           of Charges` on screen with its hashes. `Markdown` is the same
+           component the answer card uses, and it already refuses raw HTML,
+           which retrieved content requires on every path. */
       )}
 
       {/* --- structured results ------------------------------------------- */}

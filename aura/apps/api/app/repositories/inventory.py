@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    ApprovalStatus,
     ChangeCategory,
     ChangeProcessingStatus,
     ContentChange,
@@ -31,6 +32,7 @@ from app.db.models import (
     RefreshRun,
     RefreshRunStatus,
     RefreshTrigger,
+    Source,
     UrlContentKind,
     UrlInclusion,
 )
@@ -164,6 +166,33 @@ class DiscoveredUrlRepository:
             .order_by(func.count().desc())
         )
         return {name or "unspecified": int(count) for name, count in result.all()}
+
+    async def counts_by_failure_status(self, owner_id: uuid.UUID) -> dict[str, int]:
+        """HTTP status of URLs that are currently failing.
+
+        `failed: 5` on its own cannot be acted on. Five scattered 404s mean
+        the sitemap is stale and somebody should prune it; five 403s mean the
+        site is refusing this crawler outright and no amount of retrying will
+        help — the operator needs to be allowlisted, or to supply the
+        documents another way. Those are different jobs, and the dashboard
+        should not make an operator open the inventory to tell them apart.
+
+        Keyed by status as a string so a transport failure with no response
+        can be reported as "no_response" alongside the numeric codes.
+        """
+        result = await self._session.execute(
+            select(DiscoveredUrl.http_status, func.count())
+            .where(
+                DiscoveredUrl.owner_id == owner_id,
+                DiscoveredUrl.failure_count > 0,
+            )
+            .group_by(DiscoveredUrl.http_status)
+            .order_by(func.count().desc())
+        )
+        return {
+            (str(status) if status is not None else "no_response"): int(count)
+            for status, count in result.all()
+        }
 
     async def counts_by_category(self, owner_id: uuid.UUID) -> dict[str, int]:
         result = await self._session.execute(
@@ -358,6 +387,58 @@ class DiscoveredUrlRepository:
     async def attach_source(self, row: DiscoveredUrl, source_id: uuid.UUID) -> None:
         row.source_id = source_id
         await self._session.flush()
+
+    async def attach_approved_sources(self, owner_id: uuid.UUID) -> int:
+        """Link inventory rows to the approved source registered for that URL.
+
+        `next_for_crawl` only returns rows with a `source_id`, which is the
+        approval gate: discovery proposes URLs, an administrator approves
+        them. Nothing in the application ever performed the join, so a tenant
+        could approve two hundred sources, run a refresh, and have every run
+        report zero eligible URLs — the corpus could not fill at all.
+
+        This does not approve anything. It matches on exact canonical URL and
+        only to a source the operator has *already* set to APPROVED, so the
+        decision stays theirs; this closes the gap between the decision and
+        the inventory row it was about. A URL with no approved source keeps
+        `source_id` NULL and remains "awaiting approval" on the dashboard.
+
+        Returns the number of rows newly linked.
+        """
+        result = await self._session.execute(
+            update(DiscoveredUrl)
+            .where(
+                DiscoveredUrl.owner_id == owner_id,
+                DiscoveredUrl.source_id.is_(None),
+                DiscoveredUrl.canonical_url.in_(
+                    select(Source.canonical_url).where(
+                        Source.owner_id == owner_id,
+                        Source.approval_status == ApprovalStatus.APPROVED,
+                        Source.is_active.is_(True),
+                        Source.canonical_url.is_not(None),
+                    )
+                ),
+            )
+            .values(
+                source_id=(
+                    select(Source.id)
+                    .where(
+                        Source.owner_id == owner_id,
+                        Source.approval_status == ApprovalStatus.APPROVED,
+                        Source.is_active.is_(True),
+                        Source.canonical_url == DiscoveredUrl.canonical_url,
+                    )
+                    # Two sources may share a canonical URL after a re-import.
+                    # Oldest wins, so repeated runs keep choosing the same one
+                    # rather than flapping between them.
+                    .order_by(Source.created_at.asc())
+                    .limit(1)
+                    .scalar_subquery()
+                )
+            )
+        )
+        await self._session.flush()
+        return int(result.rowcount or 0)
 
     async def reset_failures(self, owner_id: uuid.UUID, ids: Sequence[uuid.UUID]) -> int:
         """Clear the failure counter so retried URLs become eligible again."""

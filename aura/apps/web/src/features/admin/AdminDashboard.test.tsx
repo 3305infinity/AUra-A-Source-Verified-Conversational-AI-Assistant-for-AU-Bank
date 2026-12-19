@@ -35,6 +35,9 @@ const OVERVIEW = {
   running_refresh: null,
   exclusion_breakdown: { blog: 2063, marketing: 236 },
   category_breakdown: { 'interest-rates': 18 },
+  // All three failures are the site refusing the crawler, which is the state
+  // the live AU Bank source is actually in.
+  failure_breakdown: { '403': 3 },
   stale_sources: 3,
 }
 
@@ -212,6 +215,27 @@ describe('AdminDashboard', () => {
     render(<AdminDashboard />)
     await waitFor(() => expect(screen.getByText(/blog/)).toBeInTheDocument())
     expect(screen.getByText(/2063/)).toBeInTheDocument()
+  })
+
+  it('says a 403 will not be fixed by retrying', async () => {
+    // A bare "3 failed URLs" reads as something a retry might clear. When the
+    // site is refusing the crawler outright, retrying is the wrong action and
+    // the dashboard has to say so.
+    mockApi()
+    render(<AdminDashboard />)
+
+    await waitFor(() => expect(screen.getAllByText(/HTTP 403/).length).toBeGreaterThan(0))
+    expect(
+      screen.getByText(/refusing this crawler .*Retrying will not change/s),
+    ).toBeInTheDocument()
+  })
+
+  it('does not render a failure panel when nothing is failing', async () => {
+    mockApi({ ...OVERVIEW, failed: 0, failure_breakdown: {} })
+    render(<AdminDashboard />)
+
+    await waitFor(() => expect(screen.getByText('3403')).toBeInTheDocument())
+    expect(screen.queryByText(/HTTP 403/)).not.toBeInTheDocument()
   })
 
   it('triggers a full refresh without naming a tenant', async () => {

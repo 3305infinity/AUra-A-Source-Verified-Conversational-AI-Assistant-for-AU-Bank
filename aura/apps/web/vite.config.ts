@@ -34,6 +34,39 @@ import { defineConfig, loadEnv, type ProxyOptions } from 'vite'
 
 import { createProxyErrorHandler } from './dev/proxy'
 
+/**
+ * Extra hostnames the dev server may answer for, from `AURA_DEV_TUNNEL_HOST`.
+ *
+ * Comma-separated, host only — no scheme, no port, no path. A wildcard is
+ * refused rather than quietly narrowed, because the one thing an operator
+ * might reach for under demo pressure is `*`, and a dev server that answers
+ * for every hostname is reachable by any page that can resolve it.
+ */
+function allowedTunnelHosts(env: Record<string, string>): string[] {
+  const raw = (env.AURA_DEV_TUNNEL_HOST || '').trim()
+  if (!raw) return []
+
+  return raw
+    .split(',')
+    .map((host) => host.trim())
+    .filter(Boolean)
+    .map((host) => {
+      if (host === '*' || host === 'true' || host === 'all' || host.startsWith('*.')) {
+        throw new Error(
+          `AURA_DEV_TUNNEL_HOST rejects wildcards, got ${JSON.stringify(host)}. ` +
+            'Name the exact tunnel hostname, e.g. aura-demo.trycloudflare.com',
+        )
+      }
+      if (host.includes('://') || host.includes('/')) {
+        throw new Error(
+          `AURA_DEV_TUNNEL_HOST wants a bare hostname, got ${JSON.stringify(host)}. ` +
+            'Drop the scheme and any path: aura-demo.trycloudflare.com',
+        )
+      }
+      return host
+    })
+}
+
 /** Build the dev-only proxy that injects the local auth-override identity. */
 function devAuthProxy(env: Record<string, string>): Record<string, ProxyOptions> {
   const target = env.AURA_API_URL || 'http://localhost:8000'
@@ -95,6 +128,17 @@ export default defineConfig(({ mode }) => {
       // silently pick 5174 when the port is busy would produce a confusing
       // CORS failure for any non-proxied call, so fail loudly instead.
       strictPort: true,
+      // Vite rejects any request whose Host header it does not recognise, which
+      // is what stops a stranger's page from using a developer's dev server as
+      // a DNS-rebinding target. A tunnel (Cloudflare Tunnel, ngrok) arrives
+      // under exactly such a Host, so a demo over one answers
+      // `403 Blocked request` until its domain is named here.
+      //
+      // Named explicitly, one domain per run, and empty by default. `true` and
+      // `'all'` are both accepted by Vite and both disable the check entirely;
+      // neither is offered here, because "it works now" is a bad reason to
+      // leave a dev server answering for any hostname on the internet.
+      allowedHosts: allowedTunnelHosts(env),
       proxy: devAuthProxy(env),
     },
     build: {

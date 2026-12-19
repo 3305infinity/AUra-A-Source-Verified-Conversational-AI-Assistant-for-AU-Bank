@@ -38,6 +38,7 @@ from app.core.errors import (
     unhandled_exception_handler,
     validation_exception_handler,
 )
+from app.core.hosts import HostValidationMiddleware
 from app.core.logging import configure_logging, get_logger
 from app.core.ratelimit import build_limiter
 from app.core.widget_cors import WidgetCORSMiddleware
@@ -305,6 +306,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return response
         finally:
             structlog.contextvars.clear_contextvars()
+
+    # --- Host header --------------------------------------------------------
+    # Registered last, which makes it outermost: Starlette prepends each
+    # `add_middleware` call, so this is the first thing to see a request and a
+    # hostname this deployment does not serve is refused before authentication,
+    # rate limiting or body buffering. See `core/hosts.py` for why the nginx
+    # template in front of it does not make this redundant.
+    app.add_middleware(
+        HostValidationMiddleware,
+        allowed_hosts=settings.effective_allowed_hosts,
+    )
+    logger.info("host_validation_enabled", allowed_hosts=settings.effective_allowed_hosts)
+
+    # Which corpus retrieval may see is the difference between a demo that
+    # answers from approved AU Bank sources and one that answers from whatever
+    # a developer uploaded. It is worth one line at startup rather than being
+    # discoverable only by asking a question and reading the citations.
+    logger.info(
+        "corpus_mode_selected",
+        corpus_mode=settings.effective_corpus_mode.value,
+        configured=settings.corpus_mode.value if settings.corpus_mode else "derived-from-env",
+    )
 
     # --- Exception handlers -------------------------------------------------
     app.add_exception_handler(AuraError, aura_error_handler)

@@ -152,10 +152,42 @@ def _apply_overlap(pieces: list[str], config: ChunkingConfig) -> list[str]:
     for index in range(1, len(pieces)):
         previous = pieces[index - 1]
         tail = (
-            previous[-config.chunk_overlap :] if len(previous) > config.chunk_overlap else previous
+            _overlap_tail(previous, config.chunk_overlap)
+            if len(previous) > config.chunk_overlap
+            else previous
         )
         out.append(tail + pieces[index])
     return out
+
+
+def _overlap_tail(previous: str, overlap: int) -> str:
+    """The last `overlap` characters, advanced to the next word boundary.
+
+    A plain `previous[-overlap:]` slice cuts wherever the character count
+    lands, which is routinely inside a word. That fragment is then stored,
+    embedded and — because the extractive provider quotes retrieved text —
+    offered to the reader as a claim:
+
+        "nk waives the annual maintenance charge for account holders aged 60"
+
+    which is "Example Bank waives ..." with the first eight characters gone.
+    It is cited, it is verbatim against the chunk, and it opens mid-word. A
+    reader cannot tell whether the bank is named "nk" or whether something has
+    been lost, and the sentence is unquotable either way.
+
+    Advancing to the next whitespace costs at most one partial word of
+    context and always starts the overlap at a real word. When the tail holds
+    no whitespace at all — a single long token, a URL — the slice is returned
+    unchanged rather than dropping the overlap entirely, because context
+    matters more than tidiness and no word is being broken that was not
+    already one unbroken token.
+    """
+    tail = previous[-overlap:]
+    boundary = tail.find(" ")
+    if boundary == -1:
+        return tail
+    # `boundary + 1` so the tail begins at the word, not at the space.
+    return tail[boundary + 1 :]
 
 
 def chunk_segment(segment: TextSegment, config: ChunkingConfig, start_index: int) -> list[Chunk]:

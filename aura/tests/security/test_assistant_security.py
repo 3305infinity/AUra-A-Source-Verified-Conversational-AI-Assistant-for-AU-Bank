@@ -35,6 +35,10 @@ PROD = {
     "clerk_issuer": "https://example.clerk.accounts.dev",
     "embedding_provider": "bge_m3",
     "cors_origins": ["https://app.example.com"],
+    # Required in production for the same reason `cors_origins` is: there is
+    # no wildcard to fall back to. These tests are about tracing and timeouts,
+    # so it is pinned here rather than being what they fail on.
+    "allowed_hosts": ["app.example.com"],
     # Pinned so the local `.env` cannot decide whether a production config is
     # valid; these tests are about the tracing gate, not the job queue.
     "job_queue": "celery",

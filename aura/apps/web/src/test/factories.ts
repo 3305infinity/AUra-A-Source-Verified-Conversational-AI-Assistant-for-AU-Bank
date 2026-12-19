@@ -22,6 +22,7 @@ export function makeCitation(overrides: Partial<Citation> = {}): Citation {
     chunk_id: '442bd46f-897e-4ec5-a6c5-95c6dac9df12',
     document_id: '28d07dd3-3f81-4603-a316-c4e25b12fb6b',
     document_title: null,
+    document_filename: null,
     document_version: 1,
     source_id: null,
     source_version_id: null,
@@ -30,6 +31,7 @@ export function makeCitation(overrides: Partial<Citation> = {}): Citation {
     page_number: null,
     effective_date: null,
     retrieved_at: null,
+    indexed_at: null,
     missing_fields: ['source_url', 'document_title', 'effective_date', 'location'],
     ...overrides,
   }

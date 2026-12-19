@@ -85,6 +85,10 @@ class Citation:
     chunk_id: uuid.UUID
     document_id: uuid.UUID
     document_title: str | None = None
+    #: What the file was saved as. Shown only when there is no title, and
+    #: labelled as a filename when it is -- it identifies the document
+    #: without claiming to be its name.
+    document_filename: str | None = None
     document_version: int | None = None
     source_id: uuid.UUID | None = None
     source_version_id: uuid.UUID | None = None
@@ -94,8 +98,12 @@ class Citation:
     #: When the terms took effect, per the document. `None` means the document
     #: does not state one. NEVER populated from `retrieved_at`.
     effective_date: date | None = None
-    #: When we fetched it. Provenance for the fetch, not for the policy.
+    #: When we fetched the source page. Provenance for the fetch, not for
+    #: the policy. Only a crawled version has one.
     retrieved_at: datetime | None = None
+    #: When our copy was last written. Distinct from `retrieved_at`: that
+    #: one is about the remote page, this one is about the index.
+    indexed_at: datetime | None = None
 
     @property
     def missing_fields(self) -> tuple[str, ...]:
@@ -123,6 +131,7 @@ def citation_from_evidence(evidence: Evidence) -> Citation:
         chunk_id=evidence.chunk_id,
         document_id=evidence.document_id,
         document_title=evidence.document_title,
+        document_filename=evidence.document_filename,
         document_version=evidence.document_version,
         source_id=evidence.source_id,
         source_version_id=evidence.source_version_id,
@@ -131,6 +140,7 @@ def citation_from_evidence(evidence: Evidence) -> Citation:
         page_number=evidence.page_number,
         effective_date=evidence.effective_date,
         retrieved_at=evidence.retrieved_at,
+        indexed_at=evidence.indexed_at,
     )
 
 

@@ -2,9 +2,11 @@ import { useId, useState } from 'react'
 import { ChevronDown, Quote } from 'lucide-react'
 
 import { cn } from '@/lib/cn'
+import { useSourceSelection } from '@/features/sources/context'
 import type { Claim } from '@/lib/api/types'
 
 import { CitationCard } from './CitationCard'
+import { ClaimText } from './ClaimText'
 
 /**
  * One claim with its own citations.
@@ -26,6 +28,9 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
   const [open, setOpen] = useState(false)
   const panelId = useId()
   const count = claim.citations.length
+  // Null wherever there is no sources panel — the widget shell, and component
+  // tests that render an answer on its own. Those keep the inline disclosure.
+  const sources = useSourceSelection()
 
   return (
     <li className="group">
@@ -42,15 +47,15 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
             </p>
           )}
 
-          <p className="text-[0.9375rem] leading-7 text-ink">
+          <div className="text-[0.9375rem] leading-7 text-ink">
             {claim.verbatim && (
               <Quote
                 className="mr-1 inline h-3.5 w-3.5 -translate-y-0.5 text-ink-subtle"
                 aria-label="Quoted verbatim from the source"
               />
             )}
-            {claim.text}
-          </p>
+            <ClaimText text={claim.text} />
+          </div>
 
           {/* Numbers and dates the backend confirmed present in a cited chunk
               before accepting the claim. Showing them makes the verification
@@ -69,7 +74,43 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
             </ul>
           )}
 
-          {count > 0 ? (
+          {count > 0 && sources ? (
+            /* --- panel mode ------------------------------------------------
+               Each marker is its own control that opens that source in the
+               sources panel. The numbers come from the panel's registry, which
+               de-duplicates by chunk, so one document cited twice is [2] both
+               times rather than [2] and [3]. */
+            <ul className="mt-1.5 flex flex-wrap items-center gap-1">
+              {claim.citations.map((citation) => {
+                const index = sources.indexOf(citation.chunk_id)
+                if (index === null) return null
+                const active = sources.selectedKey === citation.chunk_id
+                return (
+                  <li key={citation.chunk_id}>
+                    <button
+                      type="button"
+                      onClick={() => sources.select(citation.chunk_id)}
+                      aria-pressed={active}
+                      aria-label={`Show source ${index}${
+                        citation.document_title ? `: ${citation.document_title}` : ''
+                      }`}
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[0.6875rem] font-semibold transition-colors',
+                        active
+                          ? 'bg-brand-700 text-white'
+                          : 'bg-brand-50 text-brand-700 hover:bg-brand-100',
+                      )}
+                    >
+                      [{index}]
+                    </button>
+                  </li>
+                )
+              })}
+              <li className="text-[0.6875rem] text-ink-subtle">
+                {count === 1 ? '1 source' : `${count} sources`}
+              </li>
+            </ul>
+          ) : count > 0 ? (
             <>
               <button
                 type="button"

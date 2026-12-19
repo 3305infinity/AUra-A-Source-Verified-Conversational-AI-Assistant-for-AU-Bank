@@ -139,6 +139,7 @@ async def corpus_overview(
         running_refresh=RefreshRunRead.model_validate(running) if running else None,
         exclusion_breakdown=await inventory.counts_by_exclusion_class(owner_id),
         category_breakdown=await inventory.counts_by_category(owner_id),
+        failure_breakdown=await inventory.counts_by_failure_status(owner_id),
         stale_sources=int(stale_sources or 0),
     )
 

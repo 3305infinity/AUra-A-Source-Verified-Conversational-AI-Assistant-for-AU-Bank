@@ -4,7 +4,7 @@ import { NavLink } from 'react-router-dom'
 import { Logo } from '@/components/ui/Logo'
 import { useAuthSession } from '@/features/auth/context'
 import { LanguageSelector } from '@/features/language/LanguageSelector'
-import { TOPICS } from '@/features/chat/prompts'
+import { useCorpusStatus } from '@/features/chat/useCorpusStatus'
 import type { Conversation } from '@/features/chat/types'
 import type { LoadState } from '@/features/chat/useChat'
 import { cn } from '@/lib/cn'
@@ -66,6 +66,10 @@ export function Sidebar({
   onLanguageChange: (language: Language) => void
 }) {
   const session = useAuthSession()
+  // Shares the welcome screen's request: the backend caches corpus status per
+  // tenant, so mounting both does not cost two full verification passes.
+  const { status: corpus } = useCorpusStatus()
+  const topics = corpus?.suggestions ?? []
 
   return (
     <div className="flex h-full w-72 flex-col border-r border-hairline bg-white">
@@ -137,21 +141,31 @@ export function Sidebar({
           delete them.
         </p>
 
-        {/* --- topics ------------------------------------------------------- */}
-        <SectionHeading className="mt-6">{strings.suggestedTopics}</SectionHeading>
-        <ul className="space-y-0.5">
-          {TOPICS.map((topic) => (
-            <li key={topic.label}>
-              <button
-                type="button"
-                onClick={() => onAsk(topic.question)}
-                className="w-full rounded-lg px-2 py-1.5 text-left text-xs text-ink-muted transition-colors hover:bg-surface-sunken hover:text-brand-800"
-              >
-                {topic.label}
-              </button>
-            </li>
-          ))}
-        </ul>
+        {/* --- topics -------------------------------------------------------
+            Derived from indexed headings and verified against retrieval by the
+            backend, like the welcome-screen chips. The whole section is hidden
+            when nothing survived verification: an empty "Suggested topics"
+            heading reads as a loading bug, and a hard-coded list here would
+            reintroduce the dead links this replaced. */}
+        {topics.length > 0 && (
+          <>
+            <SectionHeading className="mt-6">{strings.suggestedTopics}</SectionHeading>
+            <ul className="space-y-0.5">
+              {topics.map((topic) => (
+                <li key={topic.text}>
+                  <button
+                    type="button"
+                    onClick={() => onAsk(topic.text)}
+                    title={topic.sourceTitle ?? undefined}
+                    className="w-full truncate rounded-lg px-2 py-1.5 text-left text-xs text-ink-muted transition-colors hover:bg-surface-sunken hover:text-brand-800"
+                  >
+                    {topic.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
 
         {/* --- tools -------------------------------------------------------- */}
         <SectionHeading className="mt-6">{strings.workflows}</SectionHeading>

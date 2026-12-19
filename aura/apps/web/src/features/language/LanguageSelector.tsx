@@ -19,16 +19,23 @@ export function LanguageSelector({
   onChange,
   label,
   className,
+  id = 'aura-language',
 }: {
   value: Language
   onChange: (language: Language) => void
   label: string
   className?: string
+  /**
+   * Overridden when a second selector is on screen — the welcome screen shows
+   * one while the sidebar still holds its own. Two controls sharing a DOM id
+   * would point both labels at whichever rendered first.
+   */
+  id?: string
 }) {
   return (
     <div className={cn('space-y-1', className)}>
       <label
-        htmlFor="aura-language"
+        htmlFor={id}
         className="flex items-center gap-1.5 text-xs font-medium text-ink-muted"
       >
         <Languages className="h-3.5 w-3.5" aria-hidden="true" />
@@ -36,7 +43,7 @@ export function LanguageSelector({
       </label>
 
       <select
-        id="aura-language"
+        id={id}
         value={value}
         onChange={(event) => onChange(event.target.value as Language)}
         className="w-full cursor-pointer rounded-lg border border-hairline bg-white px-2.5 py-1.5 text-sm text-ink outline-none transition-colors hover:border-brand-200 focus:border-brand-300"

@@ -94,6 +94,10 @@ class TestProductionRefusesUnsafeConfiguration:
             env=Environment.production,
             clerk_issuer="https://real.clerk.accounts.dev",
             cors_origins=["https://aura.example.com"],
+            # Required in production alongside the origin allowlist: nginx
+            # serves `server_name _` and passes the client's Host through, so
+            # this is the only place the hostname is checked. See §7b.
+            allowed_hosts=["aura.example.com"],
             embedding_provider="bge_m3",
             asr_provider="disabled",
             log_level="INFO",

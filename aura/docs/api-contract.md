@@ -277,6 +277,48 @@ that `DELETE /api/v1/documents` does not exist.
 
 ---
 
+## Corpus
+
+### `GET /api/v1/corpus/status` → `200`
+
+What the caller's corpus can answer, and the starter questions it has been
+shown to answer. Asked by the welcome screen before it offers anything.
+
+Always `200`. "Nothing is indexed" is a state the client renders, not an
+error — a `404` would make an honest empty corpus indistinguishable from a
+missing endpoint.
+
+```json
+{
+  "state": "awaiting_content",
+  "authorised_documents": 0,
+  "authorised_chunks": 0,
+  "provisional_documents": 0,
+  "provisional_chunks": 0,
+  "last_indexed_at": null,
+  "approved_domains": ["www.au.bank.in"],
+  "suggestions": []
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `awaiting_content` — nothing authorised is indexed. `indexed_without_suggestions` — authorised content exists, but no derived question survived verification. `ready` — both. |
+| `authorised_*` | From a source that is APPROVED **and** whose canonical URL still passes the live approved-source allowlist. |
+| `provisional_*` | Indexed but not demonstrable: fixtures, and uploads with no source provenance. Reported, never counted as knowledge. |
+| `suggestions[]` | `text` (sent verbatim to the answer endpoint), `label`, `source_title`, `source_url`. |
+
+Each suggestion is **derived** from the section headings of indexed documents
+and then **verified**: it is put through the same hybrid retrieval path the
+answer endpoint uses, and is returned only if it reaches non-abstaining
+evidence. If verification cannot run — the embedding provider is down — the
+list is empty rather than unverified. There is no hand-written fallback.
+
+Headings only; chunk body text is untrusted retrieved content and must never
+become a question the user is invited to click.
+
+---
+
 ## Retrieval
 
 ### `POST /api/v1/retrieval/search` → `200`

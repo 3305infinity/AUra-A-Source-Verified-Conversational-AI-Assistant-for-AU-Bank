@@ -45,6 +45,12 @@ export interface Citation {
   chunk_id: string
   document_id: string
   document_title: string | null
+  /**
+   * The stored filename. Always present for a document that exists, so it is
+   * something real to show when nobody gave the document a title — and it is
+   * labelled as a filename, never presented as one.
+   */
+  document_filename: string | null
   document_version: number | null
   source_id: string | null
   source_version_id: string | null
@@ -52,7 +58,10 @@ export interface Citation {
   section_title: string | null
   page_number: number | null
   effective_date: string | null
+  /** When the source page was fetched. Only a crawled version has one. */
   retrieved_at: string | null
+  /** When our copy was last written. An upload has this without a fetch. */
+  indexed_at: string | null
   /**
    * Citation metadata this source cannot supply, named by the backend so the
    * UI can say "effective date unavailable" rather than rendering nothing.

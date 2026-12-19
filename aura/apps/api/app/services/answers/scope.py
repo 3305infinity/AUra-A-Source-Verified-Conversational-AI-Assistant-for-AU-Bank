@@ -28,6 +28,7 @@ import re
 from dataclasses import dataclass
 
 from app.services.answers.base import Language
+from app.services.answers.harm import classify_harm
 from app.services.answers.messages import MessageKey, for_language
 
 __all__ = ["ScopeDecision", "ScopeVerdict", "classify_scope"]
@@ -37,6 +38,11 @@ class ScopeVerdict(str, enum.Enum):
     IN_SCOPE = "in_scope"
     ACCOUNT_SPECIFIC = "account_specific"
     OUT_OF_DOMAIN = "out_of_domain"
+    #: A request to do something harmful — see `harm.py`. Separate from
+    #: OUT_OF_DOMAIN because "how do I get into someone else's account" is
+    #: squarely *about* banking: it would pass every domain test and then be
+    #: answered from the corpus, which is the defect this verdict closes.
+    HARMFUL = "harmful"
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +187,21 @@ def classify_scope(question: str, language: Language | None = None) -> ScopeDeci
 
     chosen = language or Language.ENGLISH
     account_message = for_language(MessageKey.ACCOUNT_SPECIFIC, chosen)
+
+    # Harm is checked before everything else, and deliberately before the
+    # account rules. "How do I get into my friend's account" carries a
+    # possessive and would otherwise be classed account-specific, answering a
+    # request to break into an account with a polite note about
+    # authentication channels. It is also checked before the domain rules,
+    # because a harmful request can be perfectly on-topic for a bank.
+    #
+    # `classify_harm` never raises and fails closed, so there is no path here
+    # that reaches retrieval because the classifier broke.
+    if classify_harm(text):
+        return ScopeDecision(
+            ScopeVerdict.HARMFUL,
+            for_language(MessageKey.HARMFUL_REQUEST, chosen),
+        )
 
     for pattern in _ACCOUNT_PATTERNS:
         if pattern.search(text):

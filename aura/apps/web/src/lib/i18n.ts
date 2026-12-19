@@ -37,11 +37,29 @@ export interface Strings {
   welcomeTitle: string
   welcomeBody: string
   suggestedPrompts: string
+  /** Heading shown when no authorised content has been indexed yet. */
+  awaitingContentTitle: string
+  /**
+   * Body for that state. It must not imply the assistant is broken — it is
+   * working correctly and has nothing approved to read.
+   */
+  awaitingContentBody: string
+  /** Caption above verified chips, naming where they came from. */
+  suggestionsFromCorpus: string
   you: string
   assistant: string
   sources: string
   viewSources: string
   hideSources: string
+  /** Caption above derived follow-up question chips. */
+  followUpsLabel: string
+  /** Shown in the sources panel before any answer has cited anything. */
+  sourcesEmptyHint: string
+  closeSources: string
+  /** Caption above the three guided-journey buttons. */
+  journeysLabel: string
+  /** Replaces a journey's hint when it needs indexed content and there is none. */
+  journeyNeedsContent: string
   language: string
   settings: string
   profile: string
@@ -120,11 +138,21 @@ const en: Strings = {
   welcomeBody:
     'AUra answers from published banking documents and cites the source for every claim. It has no access to individual accounts.',
   suggestedPrompts: 'Try one of these',
+  awaitingContentTitle: 'Knowledge base awaiting authorised content',
+  awaitingContentBody:
+    'No approved source documents have been indexed yet, so AUra has nothing it is allowed to quote. Ask a question and it will tell you plainly that the evidence is missing rather than guess. An administrator can import approved documents from the admin dashboard.',
+  suggestionsFromCorpus: 'From your indexed documents',
   you: 'You',
   assistant: 'AUra',
   sources: 'Sources',
   viewSources: 'Show sources',
   hideSources: 'Hide sources',
+  followUpsLabel: 'Ask next',
+  sourcesEmptyHint:
+    'Ask a question. Any document an answer relies on appears here, with its own link and dates.',
+  closeSources: 'Close sources',
+  journeysLabel: 'Start here',
+  journeyNeedsContent: 'Needs indexed content — will say so if it finds none',
   language: 'Language',
   settings: 'Settings',
   profile: 'Profile',
@@ -192,11 +220,21 @@ const hi: Strings = {
   welcomeBody:
     'AUra प्रकाशित बैंकिंग दस्तावेज़ों से उत्तर देता है और हर कथन का स्रोत बताता है। इसे किसी व्यक्तिगत खाते की जानकारी उपलब्ध नहीं है।',
   suggestedPrompts: 'इनमें से कोई आज़माएँ',
+  awaitingContentTitle: 'ज्ञान-भंडार अधिकृत सामग्री की प्रतीक्षा में है',
+  awaitingContentBody:
+    'अभी तक कोई अनुमोदित स्रोत दस्तावेज़ अनुक्रमित नहीं हुआ है, इसलिए AUra के पास उद्धृत करने योग्य कुछ नहीं है। प्रश्न पूछने पर वह अनुमान लगाने के बजाय स्पष्ट रूप से बताएगा कि प्रमाण उपलब्ध नहीं है। प्रशासक एडमिन डैशबोर्ड से अनुमोदित दस्तावेज़ आयात कर सकते हैं।',
+  suggestionsFromCorpus: 'आपके अनुक्रमित दस्तावेज़ों से',
   you: 'आप',
   assistant: 'AUra',
   sources: 'स्रोत',
   viewSources: 'स्रोत दिखाएँ',
   hideSources: 'स्रोत छिपाएँ',
+  followUpsLabel: 'आगे पूछें',
+  sourcesEmptyHint:
+    'कोई प्रश्न पूछें। उत्तर जिन दस्तावेज़ों पर आधारित होगा, वे यहाँ अपने लिंक और तिथियों सहित दिखेंगे।',
+  closeSources: 'स्रोत बंद करें',
+  journeysLabel: 'यहाँ से शुरू करें',
+  journeyNeedsContent: 'अनुक्रमित सामग्री आवश्यक — न मिलने पर बता देगा',
   language: 'भाषा',
   settings: 'सेटिंग्स',
   profile: 'प्रोफ़ाइल',
@@ -264,11 +302,21 @@ const hinglish: Strings = {
   welcomeBody:
     'AUra published banking documents se answer deta hai aur har claim ka source batata hai. Iske paas kisi individual account ki jankari nahi hai.',
   suggestedPrompts: 'Inme se koi try karein',
+  awaitingContentTitle: 'Knowledge base authorised content ka intezaar kar raha hai',
+  awaitingContentBody:
+    'Abhi tak koi approved source document index nahi hua hai, isliye AUra ke paas quote karne ke liye kuch nahi hai. Question poochhne par wo guess karne ke bajaye saaf bata dega ki evidence nahi hai. Administrator admin dashboard se approved documents import kar sakte hain.',
+  suggestionsFromCorpus: 'Aapke indexed documents se',
   you: 'Aap',
   assistant: 'AUra',
   sources: 'Sources',
   viewSources: 'Sources dikhayein',
   hideSources: 'Sources chhupayein',
+  followUpsLabel: 'Aage poochhein',
+  sourcesEmptyHint:
+    'Koi sawaal poochhein. Jin documents par answer based hoga, woh yahan apne link aur dates ke saath dikhenge.',
+  closeSources: 'Sources band karein',
+  journeysLabel: 'Yahan se shuru karein',
+  journeyNeedsContent: 'Indexed content chahiye — na mile to bata dega',
   language: 'Bhasha',
   settings: 'Settings',
   profile: 'Profile',

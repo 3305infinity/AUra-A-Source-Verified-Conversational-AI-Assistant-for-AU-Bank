@@ -50,6 +50,7 @@ from sqlalchemy import Float, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.core.config import CorpusMode
 from app.core.logging import get_logger
 from app.db.models import Chunk
 from app.services.retrieval.base import Candidate, RetrievalMethod
@@ -61,8 +62,15 @@ logger = get_logger(__name__)
 class KeywordRetriever:
     """Ranked full-text search within one tenant."""
 
-    def __init__(self, session: AsyncSession, *, fts_config: str) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        fts_config: str,
+        corpus_mode: CorpusMode = CorpusMode.development,
+    ) -> None:
         self._session = session
+        self._corpus_mode = corpus_mode
         # Must match the configuration the generated column was built with.
         # A mismatch does not error — it silently matches nothing, because the
         # lexemes differ.
@@ -112,7 +120,9 @@ class KeywordRetriever:
             )
             .limit(limit)
         )
-        statement = join_visibility(statement).where(visible_chunk_predicate(owner_id))
+        statement = join_visibility(statement).where(
+            visible_chunk_predicate(owner_id, self._corpus_mode)
+        )
 
         rows = (await self._session.execute(statement)).all()
 

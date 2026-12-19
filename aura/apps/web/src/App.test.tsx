@@ -10,6 +10,8 @@ import { makeStoredTurn, makeSummary, mockConversationApi } from './test/convers
 import {
   makeAnswer,
   makeAssistantResponse,
+  makeCitation,
+  makeClaim,
   makeEmiResponse,
   makeHandoffResponse,
   makeNeedsInputResponse,
@@ -92,17 +94,52 @@ describe('App', () => {
       expect(screen.getByText('No access to your account')).toBeInTheDocument()
     })
 
-    it('offers the suggested prompts', async () => {
+    it('offers only the starter questions the corpus returned', async () => {
+      mockConversationApi({
+        corpus: {
+          suggestions: [
+            { text: 'Tell me about Annual Fees.', label: 'Annual Fees', source_title: 'Charges' },
+          ],
+        },
+      })
+      renderApp()
+      await waitForReady()
+
+      // Scoped to the chat pane: the sidebar offers the same verified
+      // questions as a browse list, so an unscoped query matches twice.
+      const main = within(screen.getByRole('main'))
+      await waitFor(() =>
+        expect(main.getByRole('button', { name: /Annual Fees/ })).toBeInTheDocument(),
+      )
+      // Nothing else. The chips are whatever the backend verified against the
+      // indexed corpus, so a question it did not return must not appear.
+      expect(main.queryByRole('button', { name: /Eligibility/ })).not.toBeInTheDocument()
+    })
+
+    it('names the document a starter question came from', async () => {
       mockConversationApi()
       renderApp()
       await waitForReady()
 
-      expect(
-        screen.getByRole('button', { name: 'What are the different savings accounts?' }),
-      ).toBeInTheDocument()
-      expect(
-        screen.getByRole('button', { name: 'Compare savings account options.' }),
-      ).toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getAllByText('Schedule of Charges').length).toBeGreaterThan(0),
+      )
+    })
+
+    it('says the knowledge base is awaiting content instead of inventing chips', async () => {
+      // The honest state before approved documents are imported. The old
+      // build showed six hand-written questions here, five of which the
+      // corpus could not answer.
+      mockConversationApi({ corpus: { state: 'awaiting_content', suggestions: [] } })
+      renderApp()
+      await waitForReady()
+
+      await waitFor(() =>
+        expect(
+          screen.getByText('Knowledge base awaiting authorised content'),
+        ).toBeInTheDocument(),
+      )
+      expect(screen.queryByRole('button', { name: /Tell me about/ })).not.toBeInTheDocument()
     })
   })
 
@@ -125,7 +162,11 @@ describe('App', () => {
       release()
 
       await waitFor(() => expect(screen.getByText('Answered')).toBeInTheDocument())
-      expect(screen.getByText('The annual debit card fee is $199.')).toBeInTheDocument()
+      // Scoped to the transcript: the sources panel also lists the claims that
+      // cite a document, so this sentence is legitimately on screen twice.
+      expect(
+        within(screen.getByRole('log')).getByText('The annual debit card fee is $199.'),
+      ).toBeInTheDocument()
       expect(screen.queryByText('Searching the document corpus')).not.toBeInTheDocument()
     })
 
@@ -189,14 +230,16 @@ describe('App', () => {
 
       renderApp()
       await waitForReady()
-      await user.click(
-        screen.getByRole('button', { name: 'What documents are required for a personal loan?' }),
+      // The chip shows the short label; the question sent must be the full
+      // `text` the backend verified, not the label the user happened to read.
+      const main = within(screen.getByRole('main'))
+      await waitFor(() =>
+        expect(main.getByRole('button', { name: /Annual Fees/ })).toBeInTheDocument(),
       )
+      await user.click(main.getByRole('button', { name: /Annual Fees/ }))
 
       await waitFor(() => expect(submissions(api)).toHaveLength(1))
-      expect(submissions(api)[0]!.body?.question).toBe(
-        'What documents are required for a personal loan?',
-      )
+      expect(submissions(api)[0]!.body?.question).toBe('Tell me about Annual Fees.')
     })
   })
 
@@ -236,7 +279,9 @@ describe('App', () => {
       // Rendered from the stored payload, not re-answered: the structured
       // response survived storage, claim and answer state included.
       await waitFor(() =>
-        expect(screen.getByText('The annual debit card fee is $199.')).toBeInTheDocument(),
+        expect(
+          within(screen.getByRole('log')).getByText('The annual debit card fee is $199.'),
+        ).toBeInTheDocument(),
       )
       expect(screen.getByText('Answered')).toBeInTheDocument()
     })
@@ -402,20 +447,37 @@ describe('App', () => {
 
     it('reports a failed conversation list and offers a retry', async () => {
       const user = userEvent.setup()
-      const fetchMock = vi
-        .spyOn(globalThis, 'fetch')
-        .mockResolvedValueOnce(
-          new Response(JSON.stringify({ error: { code: 'server_error', message: 'Down.' } }), {
-            status: 500,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        )
-        .mockResolvedValue(
-          new Response(JSON.stringify({ items: [], total: 0, limit: 50, offset: 0 }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        )
+      // Built per call rather than with `mockResolvedValue(new Response(...))`:
+      // a Response body can only be read once, so sharing one instance across
+      // the list request and the corpus request leaves the second caller with
+      // an empty body and an error that has nothing to do with the test.
+      const json = (body: unknown, status = 200) =>
+        new Response(JSON.stringify(body), {
+          status,
+          headers: { 'Content-Type': 'application/json' },
+        })
+
+      let listCallCount = 0
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const { pathname } = new URL(String(input), 'http://localhost')
+        if (pathname.endsWith('/v1/corpus/status')) {
+          return json({
+            state: 'awaiting_content',
+            authorised_documents: 0,
+            authorised_chunks: 0,
+            provisional_documents: 0,
+            provisional_chunks: 0,
+            last_indexed_at: null,
+            approved_domains: [],
+            suggestions: [],
+          })
+        }
+        listCallCount += 1
+        // The list fails once, then succeeds — that is what the retry proves.
+        return listCallCount === 1
+          ? json({ error: { code: 'server_error', message: 'Down.' } }, 500)
+          : json({ items: [], total: 0, limit: 50, offset: 0 })
+      })
 
       renderApp()
 
@@ -425,7 +487,15 @@ describe('App', () => {
       await user.click(screen.getByRole('button', { name: 'Try again' }))
 
       await waitFor(() => expect(screen.getByText('No conversations yet.')).toBeInTheDocument())
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // Counted by path, not by total calls: the welcome screen and sidebar
+      // also ask for corpus status on mount, and this test is about the list
+      // being fetched exactly twice — once failing, once on retry.
+      const listCalls = fetchMock.mock.calls.filter((call) =>
+        new URL(String(call[0]), 'http://localhost').pathname.startsWith(
+          '/api/v1/conversations',
+        ),
+      )
+      expect(listCalls).toHaveLength(2)
     })
   })
 
@@ -726,6 +796,106 @@ describe('App', () => {
         expect(screen.getByText('This needs an authenticated channel')).toBeInTheDocument(),
       )
       expect(screen.queryByRole('link', { name: /http/ })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('guided journeys', () => {
+    it('sends a real question through the normal chat flow', async () => {
+      const user = userEvent.setup()
+      const api = mockConversationApi()
+
+      renderApp()
+      await waitForReady()
+      await user.click(screen.getByRole('button', { name: /Calculate/ }))
+
+      // The journey is not a special screen: it posts the same body the
+      // composer would, so it can only ever show what the backend returned.
+      await waitFor(() => expect(submissions(api)).toHaveLength(1))
+      expect(submissions(api)[0]!.body?.question).toBe('Calculate the EMI for a loan')
+    })
+
+    it('warns that a retrieval journey will abstain on an empty corpus', async () => {
+      mockConversationApi({ corpus: { state: 'awaiting_content', suggestions: [] } })
+
+      renderApp()
+      await waitForReady()
+
+      await waitFor(() =>
+        expect(
+          screen.getAllByText('Needs indexed content — will say so if it finds none').length,
+        ).toBeGreaterThan(0),
+      )
+      // The calculator keeps its own hint: it is deterministic arithmetic and
+      // does not depend on anything being indexed.
+      expect(
+        screen.getByText('Works without indexed content — you supply the figures'),
+      ).toBeInTheDocument()
+    })
+  })
+
+  describe('sources panel', () => {
+    /** An answer whose single citation carries a real title and link. */
+    const citedAnswer = () =>
+      makeAssistantResponse({
+        answer: makeAnswer({
+          claims: [
+            makeClaim({
+              citations: [
+                makeCitation({
+                  document_title: 'Schedule of Charges',
+                  source_url: 'https://example.com/charges',
+                  missing_fields: [],
+                }),
+              ],
+            }),
+          ],
+        }),
+      })
+
+    it('opens the cited document when a citation marker is clicked', async () => {
+      const user = userEvent.setup()
+      mockConversationApi({ answers: [citedAnswer()] })
+
+      renderApp()
+      await waitForReady()
+      await user.type(screen.getByRole('textbox'), 'What is the debit card fee?{Enter}')
+      await waitFor(() => expect(screen.getByText('Answered')).toBeInTheDocument())
+
+      const marker = await screen.findByRole('button', { name: /^Show source 1/ })
+      await user.click(marker)
+
+      // The panel is outside the transcript, so scoping proves the document
+      // really is rendered in the sources panel rather than inline.
+      const panel = screen.getByRole('region', { name: 'Sources' })
+      expect(within(panel).getByText('Schedule of Charges')).toBeInTheDocument()
+      expect(within(panel).getByRole('link', { name: /Open example\.com/ })).toHaveAttribute(
+        'href',
+        'https://example.com/charges',
+      )
+      expect(marker).toHaveAttribute('aria-pressed', 'true')
+    })
+
+    it('clears the panel when a new conversation is started', async () => {
+      const user = userEvent.setup()
+      mockConversationApi({ answers: [citedAnswer()] })
+
+      renderApp()
+      await waitForReady()
+      await user.type(screen.getByRole('textbox'), 'What is the debit card fee?{Enter}')
+      await waitFor(() => expect(screen.getByText('Answered')).toBeInTheDocument())
+
+      await user.click(await screen.findByRole('button', { name: /^Show source 1/ }))
+      expect(screen.getByText('Statements citing this source')).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'New conversation' }))
+
+      // Stale sources from the previous thread must not survive the switch.
+      // Asserted on a heading unique to the panel rather than on the document
+      // title: the welcome screen names the same document in its corpus
+      // suggestion cards, which is a different thing being on screen.
+      await waitFor(() =>
+        expect(screen.queryByText('Statements citing this source')).not.toBeInTheDocument(),
+      )
     })
   })
 })

@@ -777,6 +777,17 @@
             "title": "Chunk Id",
             "type": "string"
           },
+          "document_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Filename"
+          },
           "document_id": {
             "format": "uuid",
             "title": "Document Id",
@@ -815,6 +826,18 @@
               }
             ],
             "title": "Effective Date"
+          },
+          "indexed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indexed At"
           },
           "missing_fields": {
             "items": {
@@ -897,6 +920,7 @@
           "chunk_id",
           "document_id",
           "document_title",
+          "document_filename",
           "document_version",
           "source_id",
           "source_version_id",
@@ -905,6 +929,7 @@
           "page_number",
           "effective_date",
           "retrieved_at",
+          "indexed_at",
           "missing_fields"
         ],
         "title": "CitationRead",
@@ -1417,6 +1442,13 @@
             "title": "Failed",
             "type": "integer"
           },
+          "failure_breakdown": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Failure Breakdown",
+            "type": "object"
+          },
           "indexed_documents": {
             "title": "Indexed Documents",
             "type": "integer"
@@ -1498,9 +1530,90 @@
           "running_refresh",
           "exclusion_breakdown",
           "category_breakdown",
+          "failure_breakdown",
           "stale_sources"
         ],
         "title": "CorpusOverview",
+        "type": "object"
+      },
+      "CorpusState": {
+        "description": "Whether the assistant has authorised knowledge to work from.",
+        "enum": [
+          "awaiting_content",
+          "ready",
+          "indexed_without_suggestions"
+        ],
+        "title": "CorpusState",
+        "type": "string"
+      },
+      "CorpusStatusResponse": {
+        "additionalProperties": false,
+        "description": "Whether the assistant has authorised knowledge, and what to offer.",
+        "properties": {
+          "approved_domains": {
+            "description": "Domains on the approved-source allowlist. Empty means nothing is crawlable.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Approved Domains",
+            "type": "array"
+          },
+          "authorised_chunks": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Authorised Chunks",
+            "type": "integer"
+          },
+          "authorised_documents": {
+            "default": 0,
+            "description": "Documents from an APPROVED source that still passes the allowlist.",
+            "minimum": 0.0,
+            "title": "Authorised Documents",
+            "type": "integer"
+          },
+          "last_indexed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Newest authorised chunk.",
+            "title": "Last Indexed At"
+          },
+          "provisional_chunks": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Provisional Chunks",
+            "type": "integer"
+          },
+          "provisional_documents": {
+            "default": 0,
+            "description": "Indexed but not demonstrable — test fixtures, and uploads with no source provenance. Never counted as knowledge.",
+            "minimum": 0.0,
+            "title": "Provisional Documents",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CorpusState",
+            "description": "awaiting_content: nothing authorised is indexed. indexed_without_suggestions: authorised content exists but no derived question survived verification. ready: both."
+          },
+          "suggestions": {
+            "description": "Verified starter questions. Empty whenever they could not be verified — there is no hand-written fallback.",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionRead"
+            },
+            "title": "Suggestions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "CorpusStatusResponse",
         "type": "object"
       },
       "DeliveryMethod": {
@@ -4330,6 +4443,52 @@
           "error_message"
         ],
         "title": "SourceVersionRead",
+        "type": "object"
+      },
+      "SuggestionRead": {
+        "additionalProperties": false,
+        "description": "A starter question that has been verified against the corpus.",
+        "properties": {
+          "label": {
+            "description": "Short chip label.",
+            "title": "Label",
+            "type": "string"
+          },
+          "source_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Document the heading was derived from.",
+            "title": "Source Title"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Canonical URL of that document's source.",
+            "title": "Source Url"
+          },
+          "text": {
+            "description": "Sent verbatim to the answer endpoint.",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "label"
+        ],
+        "title": "SuggestionRead",
         "type": "object"
       },
       "UrlContentKind": {
@@ -7493,6 +7652,104 @@
         "summary": "Ask a question inside a conversation",
         "tags": [
           "conversations"
+        ]
+      }
+    },
+    "/api/v1/corpus/status": {
+      "get": {
+        "description": "Report whether the assistant has authorised knowledge to answer from.\n\nAlways 200. \"Nothing is indexed\" is a state the client must render, not\nan error — a 404 here would make an honest empty corpus indistinguishable\nfrom a missing endpoint, and the welcome screen would have no way to tell\nthe user which it was.\n\nEvery returned suggestion has already been put through hybrid retrieval\nand reached non-abstaining evidence. If verification could not run, the\nlist is empty rather than unverified.",
+        "operationId": "corpus_status_api_v1_corpus_status_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-aura-test-identity",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aura-Test-Identity"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-aura-test-issuer",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aura-Test-Issuer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-aura-test-secret",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Aura-Test-Secret"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorpusStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Corpus readiness and verified starter questions",
+        "tags": [
+          "corpus"
         ]
       }
     },

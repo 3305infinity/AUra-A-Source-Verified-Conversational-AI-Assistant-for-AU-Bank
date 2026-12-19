@@ -15,6 +15,7 @@ from app.api.v1.routes import (
     answers,
     assistant,
     conversations,
+    corpus,
     documents,
     feedback,
     health,
@@ -34,6 +35,10 @@ api_router.include_router(sources.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin_crawl.router)
 api_router.include_router(documents.router)
+# Asked by the welcome screen before it renders. Must be mounted ahead of the
+# chat routes only in the sense that it has no dependency on them: a client
+# with an empty corpus never reaches /answers at all.
+api_router.include_router(corpus.router)
 api_router.include_router(retrieval.router)
 api_router.include_router(answers.router)
 api_router.include_router(assistant.router)

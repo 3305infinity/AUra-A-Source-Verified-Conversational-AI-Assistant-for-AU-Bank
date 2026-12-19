@@ -1,5 +1,24 @@
 # Request Y — AWS Preflight, SSO Setup & Deployment Preparation
 
+> ## ⏸️ STATUS: DEFERRED TO FINALE — nothing in this report was deployed
+>
+> Re-stated 2026-12-19 for the Round 3 local-first submission.
+>
+> **No AWS account or sandbox has been requested.** AWS account setup, IAM
+> Identity Center SSO, Bedrock invocation, cloud provisioning and deployment
+> are all deferred to the Finale phase. No AWS credential exists on this
+> machine (`~/.aws/credentials` absent, no SSO access token cached, zero
+> `AWS_*` environment variables), no AWS API has been called, and no charge
+> has been incurred.
+>
+> The preflight work below — pricing research, the cost model, the sizing
+> analysis, the deployment scripts — remains **valid preparation** and is
+> preserved unchanged. Read every figure in it as **ESTIMATE**, never as
+> billing measurement.
+>
+> Round 3 runs entirely locally and needs none of this. See
+> [README](README.md) and [docs/deployment.md](docs/deployment.md).
+
 Updated 2026-12-19. Supersedes the earlier preflight report; all verified
 findings from it are carried forward unchanged.
 

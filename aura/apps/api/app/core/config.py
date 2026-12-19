@@ -32,11 +32,53 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 # one definition. Changing this requires re-embedding the entire corpus.
 BGE_M3_DIMENSION = 1024
 
+#: Always accepted as a `Host`, in every environment including production.
+#:
+#: The production image's own `HEALTHCHECK` curls `http://127.0.0.1:8000/
+#: health/ready`, and `scripts/dev_up.sh` polls the same way. Leaving these to
+#: configuration would mean a correct, fully specified deployment whose
+#: container still reports unhealthy and gets restarted -- a control that
+#: breaks the healthy path is one an operator disables under pressure.
+#:
+#: Accepting them concedes nothing: only a process on the same host can make
+#: a request that arrives with a loopback name, and such a process can reach
+#: the socket directly regardless of what any header says.
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+#: The ASGI test client's default `Host`. Not resolvable anywhere, so it can
+#: only be sent by an in-process transport -- but it is still withheld from
+#: production, where nothing legitimate sends it.
+TEST_CLIENT_HOST = "testserver"
+
 
 class Environment(str, enum.Enum):
     development = "development"
     test = "test"
     production = "production"
+
+
+class CorpusMode(str, enum.Enum):
+    """Which documents retrieval is allowed to see.
+
+    The distinction exists because a developer machine and a submission demo
+    want opposite things from the same database. Local work needs an uploaded
+    file to be answerable the moment it finishes processing -- that is how the
+    ingestion pipeline is exercised at all. A demo of a *bank's* assistant
+    needs the opposite guarantee: that nothing can be quoted unless an
+    operator approved the source it came from.
+
+    `development` was the only behaviour before, and remains the default
+    outside production, so the local workflow is unchanged.
+
+    `submission` restricts retrieval to documents belonging to an approved,
+    active source. An ad-hoc upload has no approved source by definition, and
+    that is precisely the hole the fictional sample fee schedule came through:
+    it was uploaded to the demo tenant to prove the pipeline worked, and then
+    answered a question about AU Bank's charges.
+    """
+
+    development = "development"
+    submission = "submission"
 
 
 class Settings(BaseSettings):
@@ -68,6 +110,23 @@ class Settings(BaseSettings):
     # from the environment before any validator runs, so the plain
     # comma-separated form documented in .env.example would fail to parse.
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    # --- Corpus isolation ----------------------------------------------------
+    # Unset means "derive from the environment": `submission` in production,
+    # `development` everywhere else. See `effective_corpus_mode`, and
+    # `CorpusMode` for what each one permits.
+    corpus_mode: CorpusMode | None = None
+
+    # --- Host header ---------------------------------------------------------
+    # Hostnames this deployment answers for, comma-separated and bare: no
+    # scheme, no port, no path, no wildcard. `LOOPBACK_HOSTS` is added to
+    # whatever is configured; see `effective_allowed_hosts` for why.
+    #
+    # Required in production, where `_validate_production_safety` refuses an
+    # empty value. There is no wildcard to fall back to, for the same reason
+    # `cors_origins` has none: a default that accepts everything is the
+    # setting nobody notices is wrong.
+    allowed_hosts: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # --- Embeddable widget (Request X) ---------------------------------------
     # Signing key for widget session tokens. These are AUra-issued, symmetric
@@ -486,7 +545,9 @@ class Settings(BaseSettings):
     # Validators
     # ------------------------------------------------------------------ #
 
-    @field_validator("cors_origins", "admin_subjects", "crawl_sitemap_roots", mode="before")
+    @field_validator(
+        "cors_origins", "admin_subjects", "crawl_sitemap_roots", "allowed_hosts", mode="before"
+    )
     @classmethod
     def _split_origins(cls, value: object) -> object:
         """Accept a comma-separated string from the environment."""
@@ -511,6 +572,51 @@ class Settings(BaseSettings):
                     "with both parts non-empty"
                 )
         return value
+
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _require_bare_hostnames(cls, value: list[str]) -> list[str]:
+        """Reject anything that is not a bare hostname.
+
+        A wildcard is refused outright rather than quietly narrowed. `*` is
+        what an operator reaches for when a deployment is not answering under
+        demo pressure, and it turns the allowlist back into the absence of
+        one. Naming the exact host is never much harder.
+
+        A scheme, path or port is refused too: each would silently never match
+        anything, because the header is compared as a hostname alone, and a
+        rule that cannot match is worse than no rule -- it reads as coverage.
+        """
+        from app.core.hosts import normalise_allowed_host
+
+        cleaned: list[str] = []
+        for entry in value:
+            host = entry.strip()
+            if host in {"*", "all", "true"} or host.startswith("*."):
+                raise ValueError(
+                    f"allowed_hosts rejects wildcards, got {host!r}. Name each "
+                    "hostname this deployment answers for, e.g. aura.example.com"
+                )
+            if "://" in host or "/" in host:
+                raise ValueError(
+                    f"allowed_hosts wants a bare hostname, got {host!r}. Drop the "
+                    "scheme and any path: aura.example.com"
+                )
+            normalised = normalise_allowed_host(host)
+            if normalised is None:
+                # A bare IPv6 literal is accepted above, so a surviving colon
+                # is a port -- by far the likelier mistake, and worth naming
+                # rather than reporting as a generic malformed value.
+                if ":" in host:
+                    raise ValueError(
+                        f"allowed_hosts wants a hostname without a port, got {host!r}. "
+                        "The port is not part of the comparison; name the host alone."
+                    )
+                raise ValueError(
+                    f"allowed_hosts entry {host!r} is not a valid hostname or IP literal"
+                )
+            cleaned.append(normalised)
+        return cleaned
 
     @field_validator("database_url", "test_database_url")
     @classmethod
@@ -590,6 +696,17 @@ class Settings(BaseSettings):
             )
         if "*" in self.cors_origins:
             problems.append("cors_origins must not contain '*' in production (Phase 0 SEC-08)")
+        if not self.allowed_hosts:
+            # Loopback alone would start, serve its own healthcheck, and refuse
+            # every real request -- failing in a way that looks like a routing
+            # fault rather than a missing setting. Naming the problem at
+            # startup is the difference between a five-second fix and an
+            # outage spent reading nginx logs.
+            problems.append(
+                "allowed_hosts is required in production: set AURA_ALLOWED_HOSTS "
+                "to the hostname(s) this deployment serves, e.g. aura.example.com. "
+                "There is no wildcard; the field validator rejects one."
+            )
         if self.log_bodies:
             problems.append("log_bodies=true is forbidden in production (Phase 0 SEC-10)")
         if self.log_level == "DEBUG":
@@ -713,6 +830,40 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.env is Environment.production
+
+    @property
+    def effective_corpus_mode(self) -> CorpusMode:
+        """Which documents retrieval may see, after applying the default.
+
+        Production defaults to `submission` rather than inheriting the
+        permissive mode. A deployment serving the public should not be one
+        configuration line away from quoting whatever happens to be in its
+        database, and an operator who genuinely wants the permissive mode in
+        production can still say so explicitly.
+        """
+        if self.corpus_mode is not None:
+            return self.corpus_mode
+        return CorpusMode.submission if self.is_production else CorpusMode.development
+
+    @property
+    def effective_allowed_hosts(self) -> tuple[str, ...]:
+        """Every hostname the API will answer for, configuration plus defaults.
+
+        Outside production the configured list may be empty and local work
+        still succeeds: the Vite proxy forwards to `localhost:8000`, the dev
+        scripts poll `127.0.0.1`, and this machine's Vite binds `[::1]`. All
+        three are loopback, so none of them needs an operator to configure
+        anything before the first request works.
+
+        In production the list is never empty -- `_validate_production_safety`
+        refuses to start without it -- so the loopback names are an addition
+        to an explicit allowlist there, never a substitute for one.
+        """
+        hosts = set(LOOPBACK_HOSTS)
+        if not self.is_production:
+            hosts.add(TEST_CLIENT_HOST)
+        hosts.update(self.allowed_hosts)
+        return tuple(sorted(hosts))
 
     @property
     def widget_enabled(self) -> bool:

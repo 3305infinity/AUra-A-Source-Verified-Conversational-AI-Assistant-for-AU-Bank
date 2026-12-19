@@ -75,6 +75,9 @@ FIRST_PARTY = {
     ("PATCH", "/api/v1/conversations/{conversation_id}"),
     ("DELETE", "/api/v1/conversations/{conversation_id}"),
     ("POST", "/api/v1/conversations/{conversation_id}/messages"),
+    # Corpus readiness and verified starter questions. First-party: it reports
+    # one tenant's indexed content, so it is scoped by the caller's token.
+    ("GET", "/api/v1/corpus/status"),
     ("GET", "/api/v1/documents"),
     ("POST", "/api/v1/documents"),
     ("GET", "/api/v1/documents/{document_id}"),

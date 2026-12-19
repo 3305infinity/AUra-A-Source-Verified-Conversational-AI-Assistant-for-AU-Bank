@@ -118,7 +118,11 @@ async def classify_node(state: AssistantState) -> dict[str, Any]:
         # account number.
         question_chars=len(state["question"]),
     )
-    return {"intent": decision.intent, "route_reason": decision.reason}
+    return {
+        "intent": decision.intent,
+        "route_reason": decision.reason,
+        "refusal_key": decision.refusal_key,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -500,11 +504,23 @@ async def handoff_node(state: AssistantState) -> dict[str, Any]:
 
 
 async def refusal_node(state: AssistantState) -> dict[str, Any]:
-    """I. Out-of-scope requests."""
-    logger.info("assistant_refused", question_chars=len(state["question"]))
+    """I. Out-of-scope and harmful requests.
+
+    Both end here with `REFUSED`; only the wording differs, and which wording
+    was chosen upstream arrives on the state. The route reason is logged so a
+    harmful refusal is distinguishable in telemetry without the question —
+    which is redacted and can carry an account number — ever being written.
+    """
+    key = state.get("refusal_key") or _REFUSAL_MESSAGE_KEY
+    logger.info(
+        "assistant_refused",
+        question_chars=len(state["question"]),
+        refusal=key.value,
+        reason=state.get("route_reason", ""),
+    )
     return {
         "status": AssistantStatus.REFUSED,
-        "message": for_language(_REFUSAL_MESSAGE_KEY, state["language"]),
+        "message": for_language(key, state["language"]),
         "notes": (),
     }
 

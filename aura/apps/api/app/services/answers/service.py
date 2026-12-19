@@ -230,7 +230,7 @@ class AnswerService:
 
         if retrieval.assessment.should_abstain or not retrieval.evidence:
             return AnswerResponse(
-                answer=self._abstain(retrieval, language),
+                answer=await self._abstain(retrieval, language, owner_id),
                 retrieval=retrieval,
             )
 
@@ -654,7 +654,12 @@ class AnswerService:
             limitations=((_standing_limitation(language),) if limitations is None else limitations),
         )
 
-    def _abstain(self, retrieval: RetrievalResponse, language: Language) -> GeneratedAnswer:
+    async def _abstain(
+        self,
+        retrieval: RetrievalResponse,
+        language: Language,
+        owner_id: uuid.UUID,
+    ) -> GeneratedAnswer:
         """Map a retrieval abstention onto an answer state, in the user's language.
 
         The retrieval assessment's own `explanation` is an operator
@@ -676,9 +681,25 @@ class AnswerService:
         """
         reason = retrieval.assessment.reason
         key = _ABSTENTION_MESSAGES.get(reason)
+
+        # "Nothing covers this question" presumes there is a corpus to not be
+        # covered by. When there is not, say that instead: an empty index is a
+        # setup state, and reporting it as a failed lookup is how a deployment
+        # that was never populated gets mistaken for one that has no answer.
+        corpus_empty = False
+        if reason is AbstentionReason.NO_RESULTS:
+            corpus_empty = await self._retrieval.authorised_corpus_is_empty(owner_id)
+            if corpus_empty:
+                key = MessageKey.CORPUS_EMPTY
+
         text = for_language(key, language) if key is not None else retrieval.assessment.explanation
 
-        logger.info("answer_abstained", reason=reason.value)
+        logger.info(
+            "answer_abstained",
+            reason=reason.value,
+            corpus_empty=corpus_empty,
+            corpus_mode=self._retrieval.corpus_mode.value,
+        )
         return GeneratedAnswer(
             state=AnswerState.INSUFFICIENT_EVIDENCE,
             text=text,
