@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import math
 import sys
 import uuid
 from dataclasses import dataclass
@@ -44,13 +43,14 @@ _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT / "apps" / "api"))
 sys.path.insert(0, str(_ROOT))
 
+from evaluation.metrics import ndcg_at_k, recall_at_k, reciprocal_rank  # noqa: E402
+from evaluation.retrieval_modes import ranked_keys as _ranked_keys  # noqa: E402
 from tests.fixtures.loader import load_synthetic_corpus  # noqa: E402
 from tests.fixtures.synthetic_corpus import QUESTIONS  # noqa: E402
 
 from app.core.config import Settings, get_settings  # noqa: E402
 from app.db.session import dispose_engine, get_sessionmaker, init_engine  # noqa: E402
-from app.services.retrieval.fusion import reciprocal_rank_fusion  # noqa: E402
-from app.services.retrieval.service import RetrievalRequest, RetrievalService  # noqa: E402
+from app.services.retrieval.service import RetrievalService  # noqa: E402
 
 # ASCII only: this is printed to a Windows console whose default code page
 # renders an em dash as a replacement character, and a mangled disclaimer is
@@ -58,53 +58,10 @@ from app.services.retrieval.service import RetrievalRequest, RetrievalService  #
 BANNER = "SYNTHETIC FIXTURE RESULTS - NOT AU BANK RETRIEVAL ACCURACY"
 
 
-# --------------------------------------------------------------------------- #
-# Metrics
-# --------------------------------------------------------------------------- #
-
-
-def recall_at_k(retrieved: list[str], relevant: set[str], k: int) -> float:
-    """Fraction of the relevant passages that appear in the top k.
-
-    Denominator is the number of relevant passages, not k. With two relevant
-    passages and one found, this is 0.5 — not 0.2 for having filled one of
-    five slots.
-    """
-    if not relevant:
-        return 0.0
-    return len(set(retrieved[:k]) & relevant) / len(relevant)
-
-
-def reciprocal_rank(retrieved: list[str], relevant: set[str]) -> float:
-    """1 / rank of the first relevant passage, 0 if none appears.
-
-    Rewards putting a correct answer first rather than merely somewhere in the
-    list — which is what matters when the output feeds a generator that reads
-    the top few passages.
-    """
-    for position, key in enumerate(retrieved, start=1):
-        if key in relevant:
-            return 1.0 / position
-    return 0.0
-
-
-def ndcg_at_k(retrieved: list[str], relevant: set[str], k: int) -> float:
-    """Normalised discounted cumulative gain.
-
-    Binary relevance: a passage either answers the question or does not. The
-    discount is logarithmic, so position 1 is worth more than position 5 but
-    not infinitely more.
-    """
-    if not relevant:
-        return 0.0
-
-    dcg = sum(
-        1.0 / math.log2(position + 1)
-        for position, key in enumerate(retrieved[:k], start=1)
-        if key in relevant
-    )
-    ideal = sum(1.0 / math.log2(position + 1) for position in range(1, min(len(relevant), k) + 1))
-    return dcg / ideal if ideal else 0.0
+# The metric definitions and the three retrieval modes live in `evaluation/`,
+# imported above. They were defined here first; the dataset runner needs the
+# same ones, and two copies of a metric definition drift until two reports
+# disagree about what Recall@5 means.
 
 
 @dataclass
@@ -129,43 +86,6 @@ class Scores:
 # --------------------------------------------------------------------------- #
 # Evaluation
 # --------------------------------------------------------------------------- #
-
-
-async def _ranked_keys(
-    service: RetrievalService,
-    query: str,
-    owner_id: uuid.UUID,
-    key_of: dict[uuid.UUID, str],
-    *,
-    mode: str,
-    top_k: int,
-) -> tuple[list[str], bool]:
-    """Return the ranked chunk keys and whether the pipeline abstained.
-
-    `keyword` and `dense` bypass the full service so each half can be measured
-    on its own. They are not alternative production paths — the service always
-    runs both — but without them there is no way to show that fusion helps.
-    """
-    if mode == "hybrid":
-        response = await service.retrieve(
-            RetrievalRequest(query=query, top_k=top_k), owner_id=owner_id
-        )
-        keys = [key_of[item.chunk_id] for item in response.evidence if item.chunk_id in key_of]
-        return keys, response.assessment.should_abstain
-
-    if mode == "keyword":
-        results = await service._keyword.search(query, owner_id, limit=top_k)
-    elif mode == "dense":
-        embedding = await service._dense.embed(query)
-        results = await service._dense.search_with_embedding(embedding, owner_id, limit=top_k)
-    else:  # pragma: no cover - guarded by argparse choices
-        raise ValueError(f"Unknown mode: {mode}")
-
-    fused = reciprocal_rank_fusion(results, k=service._settings.retrieval_rrf_k, limit=top_k)
-    keys = [key_of[c.chunk_id] for c in fused if c.chunk_id in key_of]
-    # A single retriever has no assessment of its own; "found nothing" is the
-    # only abstention signal available.
-    return keys, not keys
 
 
 async def evaluate(

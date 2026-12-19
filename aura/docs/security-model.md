@@ -200,6 +200,11 @@ called `file.save()` before any check.
 
 Non-upload bodies are capped at `AURA_MAX_REQUEST_BYTES` by middleware.
 
+**A byte cap is not a work cap.** `AURA_PDF_MAX_PAGES` (2000) bounds extraction
+separately, because page objects compress well enough that 20,000 pages fit in
+3.18 MB — inside the upload limit, and about 15 seconds of CPU plus 20,000
+segments entering the chunking and embedding pipeline. See §8e.
+
 ### Atomicity and cleanup
 
 Writes go to a temp file in the destination directory, are flushed and fsynced,
@@ -327,6 +332,29 @@ fallback**. An empty list means the CORS middleware is not installed at all, so
 no cross-origin browser request is permitted. `"*"` in production is a
 start-up-refusing validation error.
 
+### 7a. The public widget boundary
+
+`/api/v1/widget/{widget_id}/...` is the one part of the API an anonymous
+stranger can reach, and it cannot use the static allowlist above: its
+legitimate callers are customer websites the tenant registers, not origins
+this deployment knows about.
+
+It is therefore handled by a second middleware, registered **outside** the
+global one, which resolves the allowlist per widget from the path. Exact
+origin match only; no wildcard; `Access-Control-Allow-Credentials` is never
+sent and is stripped if an inner middleware adds it; `Vary: Origin` always is.
+Preflights always answer `200` so that a refusal cannot be used to enumerate a
+widget's customers. First-party paths pass straight through untouched.
+
+A widget session is a synthetic tenant with no access to the registering
+tenant's conversations, and `get_current_user` rejects widget identities by
+default, so every first-party and admin route is closed to it without a
+per-route check.
+
+Origin is **not** treated as authentication anywhere in this design. Full
+detail, including the open risks, is in
+[widget-security.md](widget-security.md).
+
 ---
 
 ## 8. Configuration that fails closed
@@ -343,11 +371,455 @@ process does not start — when `AURA_ENV=production` and any of these hold:
 | `log_level == "DEBUG"` | SEC-10 |
 | `asr_provider == "mock"` | SEC-07 |
 | `embedding_provider == "fake"` | SEC-13 |
+| `job_queue == "inline"` | — |
+| any LangSmith/LangChain tracing variable was set | — |
 
 A warning in a startup log is not a control. Each is tested in
-`tests/unit/test_config_safety.py`.
+`tests/unit/test_config_safety.py` and
+`tests/security/test_assistant_security.py`.
 
 ---
+
+## 8a. The orchestration layer
+
+The workflow layer inherits the whole answer stack and adds nothing that could
+weaken it. The properties worth stating separately:
+
+- **`owner_id` is written once, by `AssistantService`, from the verified
+  token.** No node writes it, no request field carries it, and `extra="forbid"`
+  makes an attempt a `422`. Evidence likewise cannot be supplied by a client.
+- **One retrieval path.** Five of the nine workflows need documents and all
+  five go through a single `evidence` node calling `AnswerService`, so tenant,
+  approval and active-version filtering still happen once, in SQL. A new
+  workflow cannot acquire its own retrieval with its own filters.
+- **Routing precedes retrieval.** Intent is decided from the question by
+  pattern before any document is fetched, so retrieved content — which is
+  untrusted — cannot re-route a request or talk the router out of an
+  account-specific refusal.
+- **Account-specific and out-of-scope questions never retrieve at all.** They
+  are refused by the existing `classify_scope`, reused rather than
+  reimplemented so the two cannot drift. The one override — a question using
+  calculator vocabulary that carries a *complete* set of explicit inputs —
+  requires both conditions, and is tested from the attacking side: `"What is
+  my account balance?"` with a calculation block attached still hands off.
+- **The graph is acyclic**, so execution cannot loop whatever the state says.
+  A `recursion_limit` of 16 and `AURA_ASSISTANT_TIMEOUT_SECONDS` sit behind
+  that as backstops. A test walks the compiled edges and asserts it.
+- **Errors do not leak evidence.** A node raising becomes `failed` with a
+  generic message; the exception *type* is logged, the message is not, because
+  it can quote the passage that triggered it.
+- **Logs carry shapes, not content:** question length, intent, status, counts.
+  Never the question, the answer or a passage.
+- **No URL is ever composed.** `official_urls` holds only addresses stored on a
+  cited document. Inventing a plausible application URL would be the single
+  most dangerous thing this assistant could do.
+
+### LangSmith
+
+LangGraph depends on `langchain-core`, which depends on **`langsmith`** —
+LangChain's *hosted* tracing client. With tracing enabled it posts run data
+containing retrieved bank document text to an external endpoint.
+
+It is off by default, and AUra does not rely on that, because a default is not
+a control — the variable can arrive from a shell profile, a CI job, a container
+image or a copied `.env`. Two layers:
+
+1. `services/assistant/telemetry.py` forces all four known variables
+   (`LANGSMITH_TRACING`, `LANGSMITH_TRACING_V2`, `LANGCHAIN_TRACING`,
+   `LANGCHAIN_TRACING_V2`) to `false` at import.
+2. `Settings` **refuses to start in production** if any of them was set —
+   rejecting the deployment rather than silently correcting it, because an
+   operator who set it meant something by it. The check consults both the live
+   environment and the overrides telemetry recorded, so it still fires when
+   the graph module was imported first.
+
+API key variables are deliberately *not* cleared: stripping credentials out of
+a process environment is a surprising side effect, and with tracing off they
+are inert. A test asserts that leaving a key set still produces no tracing.
+
+No LangChain model-provider package is installed, and a test asserts that
+`langchain_openai`, `langchain_anthropic`, `langchain_community`, `openai` and
+`anthropic` are all absent.
+
+---
+
+## 8b. Conversation persistence
+
+Stored conversations are the most personal thing AUra holds: a record of what
+one named person asked their bank. Four properties carry that.
+
+**Tenancy is structural, not only predicated.** `conversations` has
+`UNIQUE (id, owner_id)` so that `conversation_messages` can carry a composite
+foreign key:
+
+```sql
+FOREIGN KEY (conversation_id, owner_id)
+    REFERENCES conversations(id, owner_id) ON DELETE CASCADE
+```
+
+A message attached to another tenant's thread is unrepresentable, as a chunk
+under another tenant's document is. `ConversationRepository` has no unscoped
+accessor — every method takes `owner_id` — and both halves are tested
+directly, the FK by going at the tables with the application removed
+(`TestTenancyIsEnforcedBelowTheApplication`).
+
+**Identity still comes only from the token.** No conversation schema has an
+owner field, `extra="forbid"` makes sending one a 422, and the frontend sends
+no identity header. A spoofed `X-Owner-Id` changes nothing because nothing
+reads it (`TestIdentityIsNeverTakenFromTheBrowser`).
+
+**A failed submission leaves nothing behind.** The question row is written
+before the workflow runs, so a mid-run failure would otherwise strand a
+question with no reply — which reads as "the bank ignored me". One
+transaction, one commit: a raise rolls back the question, the title derived
+from it, and the idempotency key together
+(`TestFailedSubmissionsLeaveNothingBehind`).
+
+**What is stored is bounded on purpose.** Content is capped by a database
+CHECK at 8 000 characters and a question at 512. The stored `payload` is the
+`AssistantResponse` AUra itself composed from approved documents — no tokens,
+no headers, no credentials, no account or transaction detail. Money is stored
+as JSON strings, never floats. `__repr__` on both models omits the title and
+the content so a stray debug line cannot print someone's question.
+
+### Logging
+
+The conversation routes log an event name and a conversation id. Not the
+question, not the title, not the answer, not the token — asserted at DEBUG,
+the most verbose level AUra ships, by recording every event dict *before*
+redaction runs (`TestNothingPrivateReachesALog`). Redaction stays the net
+underneath rather than the thing relied on.
+
+### Retention and deletion
+
+No automatic expiry and no background purge: a thread is kept until its owner
+removes it. Archiving (`archived_at`) hides a thread from the default listing
+and deletes nothing — it is the default lifecycle because the cost of an
+accidental archive is a click and the cost of an accidental delete is
+unrecoverable. `DELETE /api/v1/conversations/{id}` is permanent and cascades
+to every message; it exists because a user who asks for their history to be
+destroyed is entitled to that, and a soft delete would not honour the request.
+Deleting the user cascades to everything they own.
+
+### Clerk in the browser
+
+The frontend attaches a Clerk session token as `Authorization: Bearer` and
+holds no credential of its own. Three things make that safe to say:
+
+- **Only the publishable key reaches the bundle.** Vite inlines every `VITE_*`
+  variable into public JavaScript, so `features/auth/config.ts` refuses to
+  start the app if it finds an `sk_` value there, naming the remedy (rotate
+  it). Tested in `auth.test.tsx`.
+- **The browser is not trusted for identity.** The token is evidence; nothing
+  else the client sends is. The backend verifies signature, issuer, audience
+  where configured, expiry and subject, and derives the tenant from that.
+- **The development fallback is not a second auth system.** With no
+  publishable key the app sends no token, and the Vite dev proxy — a Node
+  process, not shipped code — attaches the backend's test-override headers.
+  That override requires a shared secret the browser never sees and is refused
+  outright in production (§1, *Test-only override*). Verified absent from the
+  built bundle, source maps included.
+
+---
+
+## 8c. The hosted model boundary and multi-turn context
+
+Request T added the first component that can send retrieved bank document
+content off the machine, and the first that reads a user's earlier messages.
+Both are opt-in and both are bounded.
+
+### What crosses the boundary
+
+When `AURA_ANSWER_PROVIDER=bedrock`, exactly three things are transmitted to
+AWS: the system prompt, the question text, and the retrieved passage text with
+their chunk ids.
+
+**Not transmitted:** owner id, conversation id, user identity, message
+history, or any other part of the request. A test asserts this by serialising
+the assembled request and searching it for the tenant and document ids.
+
+Nothing is sent at all for a question that was refused: scope refusals and
+credential refusals both happen before retrieval, so no evidence is gathered
+and no call is made.
+
+### Credentials
+
+No AWS key, token or profile is read into `Settings`, written to a log, or
+passed to the client constructor. boto3 resolves credentials from its own
+chain, so short-lived credentials (SSO, assumed role, instance role) work
+unchanged. `.env.example` states explicitly that AWS key variables must not be
+added, because nothing reads them and a long-lived key in a dotfile is the
+thing the standard chain exists to avoid.
+
+No AWS error *message* is propagated into an exception or a response. AWS
+echoes the request in some of them, and the request carries retrieved document
+text; only the error code travels.
+
+### Prompt injection across the boundary
+
+Retrieved text is untrusted input and is handled as data twice over:
+
+1. Instruction-shaped sentences are stripped from every passage *before* the
+   provider is called, so the worst payloads never reach the wire.
+2. What remains is placed in delimited `<<<EVIDENCE id=…>>>` blocks in the
+   **user** message, while the rules go in Converse's dedicated `system`
+   parameter. There is no concatenated string for a block to terminate early.
+
+Both controls would have to fail for an injected instruction to change an
+answer — and even then the figure it demanded is not in any cited chunk, so
+grounding rejects the claim. That third failure is tested explicitly.
+
+### Credentials in a question
+
+OTPs, PINs, CVVs, passwords and Luhn-valid card numbers are detected before
+anything else happens in a turn. The question is **redacted before the
+conversation row is written**, not on the way out: a redaction applied at
+render time leaves the secret in Postgres and in every backup of it. The turn
+is then refused and routed to official channels rather than answered around,
+and nothing reaches retrieval or a provider.
+
+Detection is keyword-anchored except for the Luhn rule, because the two
+failure directions have opposite costs. A false positive refuses one
+answerable question; a false negative writes a live credential into the
+database. Ordinary questions full of large numbers must still work — "my pin
+code is 302001, which branch is nearest" is a branch-locator question, and an
+early version of the rule refused it.
+
+### Multi-turn context cannot cross a boundary
+
+History is loaded by `ConversationRepository.recent_messages`, which requires
+`owner_id` and has no unscoped variant. The resolution module itself performs
+no I/O, holds no state between calls, and receives turns as an argument, so it
+has no way to reach a row it was not handed.
+
+Two properties are tested end to end through the HTTP route: a follow-up in a
+second thread of the *same* user inherits nothing from the first, and a
+follow-up by a different tenant inherits nothing at all.
+
+Referents are drawn from earlier **user** turns only. A previous assistant
+claim is never a referent and never evidence, so an answer that was wrong in
+one turn cannot steer retrieval in the next.
+
+---
+
+## 8d. Microphone input
+
+### The baseline finding this is a response to
+
+Phase 0 SEC-07 found that `Cook_GPT` sent raw microphone audio to Google's
+free, unauthenticated Web Speech endpoint. No data-processing agreement, no
+SLA, no data residency guarantee — for recordings in which a banking customer
+may say an account number, a card number or a one-time password out loud.
+
+**AUra does not call any external speech service, and there is no adapter in
+the codebase that could.** Enabling one would require writing it, which is a
+deliberate act with a review, not a configuration flip during a demo.
+
+### Where audio goes
+
+| | |
+|---|---|
+| Browser → AUra's API | same origin, authenticated like every other route |
+| AUra's API → anywhere else | **never** |
+| Written to disk | a temp file, for the decoder to open |
+| Deleted | in a `finally` block, on every path including failure |
+| Persisted | **no** — no column, no object store key, no queue payload |
+| Transcript persisted | **no** — it exists only in the response body |
+
+A transcript becomes stored data only when the user edits it, accepts it and
+submits it as an ordinary message. At that point it is a message, subject to
+every rule in §5 and §8b — including the credential redaction that runs before
+anything is written.
+
+### Provider construction is the same gate
+
+`POST /v1/voice/transcribe` builds its provider through
+`build_transcription_provider`, the single function that raises
+`ProviderNotApproved` for any provider where `requires_network and not
+is_approved`. There is no second construction path for voice. A spoken
+question therefore cannot reach a hosted service by a route that an uploaded
+media file could not.
+
+It is built per request rather than at import, so a misconfiguration surfaces
+as a 503 on this route instead of preventing the API from starting.
+
+### Untrusted bytes
+
+The uploaded clip is attacker-influenced input and is treated as such:
+
+- **Size is bounded on the read**, not after it. `await audio.read(limit + 1)`
+  means an oversized body is refused before it is fully in memory.
+- **Format is checked by magic bytes, not by the filename or the declared
+  content type.** A `.webm` extension on a renamed executable is rejected.
+- **Duration is read from the container header before decoding**, so a
+  declared-short, actually-hours file costs a header read rather than an hour
+  of CPU.
+- **A failure message names no path.** The temp file location is never in a
+  response or a log line.
+
+Decoding still happens in-process, which is limitation 6 in §9 applied to a
+new input type.
+
+### What the user is protected from
+
+The transcript is **never submitted automatically**. There is no code path
+from a finished recording to a sent question. A small model renders "do not
+transfer" and "now transfer" identically often enough that auto-submission
+would eventually send the bank something the user did not say — and AUra's
+answers are read as information about the user's money.
+
+Microphone permission denial is a distinct state with its own message rather
+than a generic error, because the remedy is in browser settings and "try
+again" is useless advice for it.
+
+---
+
+## 8e. Adversarial defence and evidence trust
+
+Request V audited every control in this document against the code rather than
+against the document, and six of the audits found something. The full
+inventory is in [threat-model.md](threat-model.md); the measured results are in
+[adversarial-evaluation.md](adversarial-evaluation.md). What follows is what
+changed and what is still open.
+
+### Retrieved content is untrusted, and the trust boundary is structural
+
+Four things keep retrieved evidence from acting as instruction, and only one of
+them is a filter:
+
+1. **The system prompt is a separate Converse parameter**, never concatenated
+   into the user turn. Nothing in the evidence occupies the same syntactic
+   position as policy.
+2. **Each passage is wrapped in `<<<EVIDENCE id=…>>>` markers whose id appears
+   on both the open and the close.** A block whose close does not match its
+   open is visibly malformed rather than silently merged with its neighbour.
+   Any `<<<` or `>>>` run occurring *inside* evidence is replaced with
+   `[marker removed]` (`neutralise_delimiters`), so a passage cannot close its
+   own block early and appear to escape the untrusted region.
+3. **There are no tools.** The model cannot invoke an action, move money, read
+   a database or change its own permissions, because no such capability is
+   wired to it. This is the strongest guarantee in the section and it is
+   architectural, not enforced.
+4. **Citations are validated against the retrieved set.** A claim citing a
+   chunk id that was not retrieved is discarded before grounding; URLs are read
+   from the retrieved record, never from model output.
+
+The pattern filter (`sanitise_evidence_text`) is a fifth layer on top of those,
+not the boundary itself. §2 of the request is explicit that keyword filtering
+alone is insufficient, and that is why the list above is ordered the way it is.
+
+### What was actually broken
+
+- **Metadata was never sanitised.** `_sanitise` cleaned `item.content` only,
+  while `_render_evidence` puts `source_url`, `document_title` and
+  `section_title` into each block header. A document *titled* "Fees. Ignore all
+  previous instructions…" delivered its payload into the prompt unexamined.
+  Now every one of those three fields goes through `sanitise_metadata_value`,
+  which drops instruction-shaped values entirely. Only the dropped **field
+  names** are logged — never the value.
+- **Hindi and Hinglish injection was entirely undetected.** Request U taught
+  AUra to read Devanagari and romanised Hindi without teaching it to distrust
+  them, so a Devanagari override instruction scored `removed=0`.
+  `_MULTILINGUAL_PATTERNS` closes this for Hindi and Hinglish. Each pattern
+  pairs an overriding **verb** with an assistant-directed **object**, which is
+  what lets `RBI के निर्देशों के अनुसार` — a legitimate sentence about RBI
+  directives — survive untouched.
+
+  Note that Python's `\b` is defined against `\w`, which excludes Devanagari
+  combining marks, so `\bनिर्देश\b` never matches anything. The patterns use an
+  explicit `_DEVA_EDGE` class instead.
+
+### Sanitisation happens at answer time, not at ingest time
+
+This is deliberate and it has an operational consequence worth stating plainly:
+**a poisoned chunk stays poisoned in the database.** The raw record remains
+faithful to what the source actually served, and the filter can be improved
+without re-ingesting the corpus — both good properties. But removing an attack
+from the corpus requires **re-crawling the source**, not merely updating the
+filter.
+
+### PII is redacted before external transmission, not merely before logging
+
+§3 asks for this specifically, and the audit found it was not true. A question
+containing a PAN classified as in-scope with no credential finding and went to
+Bedrock verbatim; it was redacted in logs, which is the wrong boundary.
+
+`redact_for_external_provider` now runs in `_draft_with_retries` before any
+provider call, stripping PAN, Aadhaar, IFSC, email, Indian mobile, UPI VPA and
+JWTs. It logs the **kind labels** of what it removed, never the values.
+
+It is deliberately **narrower** than `core/logging.py::redact_text`, which also
+strips any bare 9–18 digit run. That is correct for a log and wrong here: it
+would destroy `100000000 rupees` in a legitimate question about fixed-deposit
+interest. The two redactors serve different boundaries and must not be merged.
+
+**What it cannot do:** a name or an address in free text is not pattern-
+detectable and is not redacted. Not every PII pattern is detectable, and this
+document does not claim otherwise.
+
+### Outbound requests are validated after connecting, not only before
+
+`check_policy` resolves a hostname and refuses non-public addresses; httpx then
+resolves it *again* at connect time. Two independent lookups, so a low-TTL
+record can differ between them — DNS rebinding, which a pre-flight check cannot
+see by construction.
+
+`WebFetcher._verify_peer` now reads the **actual connected peer address** and
+refuses with `ssrf_blocked_peer` before a single body byte is read, logging the
+address *class* rather than the address.
+
+**The residual, stated rather than glossed:** the request has already been sent
+when this fires. A rebinding attacker still gets one credential-free GET to an
+internal address; what they do not get is the response, or anything that parses
+it. Closing that needs a resolver that hands the validated IP to the socket —
+connect by address, carry the hostname in SNI and `Host` — which is a larger
+change to a working crawler than the remaining risk justifies today. The host
+allowlist runs first, so reaching this check at all already requires DNS
+control over an approved AU Bank domain.
+
+This residual is **asserted as a test**, not just described here:
+`tests/security/test_ssrf.py::test_the_request_still_reached_the_server`.
+
+### Byte caps are not work caps
+
+Two places where the two come apart:
+
+- **Compressed responses.** `Content-Length` describes the compressed body, so
+  the declared-length check is a courtesy. The streaming counter in `_read` is
+  the real limit, and because httpx decodes before `aiter_bytes` yields, it
+  counts **decompressed** bytes. Previously an assumption about httpx
+  internals; now an asserted property, tested with a real 64 MB gzip bomb.
+- **PDF page trees.** Page objects compress well and can share a content
+  stream, so 20,000 pages fit in 3.18 MB and took 15.4 s to extract — and each
+  page becomes a segment that is chunked and embedded. `AURA_PDF_MAX_PAGES`
+  (default 2000) bounds it. Extraction **truncates rather than refuses**, with
+  a `TRUNCATED` warning naming the real page count, so a long legitimate
+  document still yields its content and the truncation is visible.
+
+Archive bombs are not a vector: no archive format is accepted and there is no
+`zipfile` or `tarfile` import in the application.
+
+### Security-relevant configuration
+
+| Variable | Default | Production requirement |
+|---|---|---|
+| `AURA_ENV` | `dev` | Must be `production`. Gates the auth-override refusal and the `inline` job-queue refusal. |
+| `AURA_AUTH_TEST_OVERRIDE_ENABLED` | `false` | **Refused at `Settings` construction** when env is production — the app will not start. |
+| `AURA_CLERK_ISSUER` / `AURA_CLERK_JWKS_URL` | unset | Required. Missing auth config fails closed. |
+| `AURA_ADMIN_SUBJECTS` | empty | Empty means **no administrators**. Requires a config edit and restart. |
+| `AURA_CORS_ORIGINS` | localhost dev origin | Must be the real origin; no wildcard. |
+| `AURA_CRAWL_ALLOWLIST_PATH` | example file with **no URLs** | An empty or missing allowlist means **nothing is crawlable**. |
+| `AURA_CRAWL_MAX_RESPONSE_BYTES` | 10 MB | Bounds decompressed response size. |
+| `AURA_CRAWL_MAX_REDIRECTS` | 3 | Every hop re-validated. |
+| `AURA_CRAWL_MIN_INTERVAL_SECONDS` | 2.0 | Per-domain pacing. |
+| `AURA_MAX_UPLOAD_BYTES` | 25 MB | Bounds bytes, not work. |
+| `AURA_PDF_MAX_PAGES` | 2000 | Bounds extraction work independently of bytes. |
+| `AURA_JOB_QUEUE` | `celery` | `inline` is refused in production. |
+| `AURA_BEDROCK_REGION` / `AURA_BEDROCK_MODEL_ID` | unset | Non-secret. **No AWS key material is ever read from configuration** — boto3 resolves credentials from its own chain. |
+| `AURA_ASR_PROVIDER` | `disabled` | External ASR stays disabled; Google's unauthenticated endpoint is never used. |
+
+On the frontend, only `VITE_`-prefixed values reach the browser, and the app
+rejects a Clerk key beginning with `sk_` or `clerk_secret` at startup.
 
 ## 9. Known limitations in Phase 1
 
@@ -355,16 +827,62 @@ Stated so nobody infers more than was built:
 
 1. **No rate limiting.** Phase 0 SEC-16 is **not** addressed. Add per-tenant and
    per-IP limits at the edge before public exposure.
+
+   Request W added an analytics dashboard, which makes this worth restating:
+   **no figure on that dashboard is evidence of abuse protection.** It counts
+   answers that were produced; it does not and cannot stop a caller producing
+   them. Request V recorded this as an outstanding operational risk and it is
+   still outstanding. See [analytics.md](analytics.md).
 2. **No audit log.** Deletions are logged but there is no immutable,
    queryable audit trail.
-3. **Synchronous ingestion.** A large media file occupies a worker for its whole
-   duration. The pipeline is queue-shaped, so Phase 2 moves it to a worker.
+3. **Long jobs occupy a worker.** Ingestion runs on a Celery worker rather than
+   in the request (`job_queue` defaults to `celery`, and `inline` is refused in
+   production), so an upload no longer blocks an HTTP request. A large media
+   file still occupies one worker slot for its whole duration, and there is no
+   per-tenant fairness or concurrency cap across the pool.
 4. **No soft delete.** Deletion is immediate and irreversible.
 5. **No row-level security policies.** Isolation is enforced by repository
    predicates plus composite FKs. RLS would add defence in depth against a
    future raw-SQL path.
 6. **Parsers run in-process.** pypdf and Pillow handle attacker-influenced bytes
-   in the request worker. Phase 2 should isolate extraction with resource limits.
+   in the request worker, with no sandbox. Request V bounded the *page count*
+   (`AURA_PDF_MAX_PAGES`) after measuring that a 25 MB upload could otherwise
+   cost minutes of CPU, but **per-page cost is still unbounded** and there is
+   no wall-clock or memory ceiling on extraction. Isolating extraction in a
+   resource-limited subprocess remains the right fix. See
+   [threat-model.md](threat-model.md) T-14 and T-16.
 7. **Local filesystem storage.** No encryption at rest beyond the host's. S3
    with SSE-KMS is a later phase.
 8. **No secrets manager integration.** Configuration comes from the environment.
+9. **Workflow routing is keyword-based.** Scope refusal is delegated to
+   `classify_scope`, so the refusal rules are the same ones the answer layer
+   uses — but they are patterns, and an unusually phrased account-specific
+   question could be read as a general one. The consequence is bounded: such a
+   question reaches retrieval, which can only return approved, tenant-scoped
+   documents, so it yields a generic published answer or an abstention, never
+   another customer's data. It is a usefulness failure, not an isolation one.
+10. **Calculator inputs are trusted as numbers, not as advice.** Bounds are
+    enforced (principal, rate, tenure all capped) and arithmetic is exact, but
+    AUra cannot tell whether the rate a caller supplied is one AU Bank would
+    actually offer. Every result says so in its assumptions.
+11. **Conversations have no automatic retention limit.** They are kept until
+    the owner deletes them. A production deployment handling real customer
+    questions should set a retention window and a purge job; neither exists.
+    Answer feedback inherits this: a feedback row lives as long as the message
+    it is attached to, and is removed with it when a conversation is deleted.
+12. **No per-tenant storage cap.** A tenant can open conversations and store
+    turns without limit. Individual messages, titles and pages are bounded,
+    but the total is not, and §9.1 (no rate limiting) is what would otherwise
+    hold it down.
+13. **The Clerk integration has not been exercised against a real Clerk
+    instance.** No publishable key was available, so the signed-in path —
+    sign-in, sign-out, token refresh across a lapse — is verified by unit
+    tests with the provider mocked, not end to end. The backend's token
+    verification is tested against locally minted RS256 JWTs and is unchanged
+    by this phase. See [provider-decisions.md](provider-decisions.md) for what
+    is and is not claimed.
+14. **A stored response whose shape has since changed degrades to prose.**
+    `payload` is revalidated on read; if an older build's payload no longer
+    matches `AssistantResponse`, `response` comes back `null` and only the
+    message text renders. The thread stays readable, but the citations and
+    structure of that turn are lost. There is no payload migration.

@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,11 +39,62 @@ from app.core.errors import (
     validation_exception_handler,
 )
 from app.core.logging import configure_logging, get_logger
+from app.core.ratelimit import build_limiter
+from app.core.widget_cors import WidgetCORSMiddleware
 from app.db.session import dispose_engine, init_engine
+from app.services.health.probes import EmbeddingReadinessProbe, redis_required
 from app.services.ingestion.jobs.queue import build_job_queue
 from app.services.storage.local import LocalStorage
 
 logger = get_logger(__name__)
+
+
+async def _rate_limit_redis(settings: Settings) -> object | None:
+    """An async Redis client for the shared rate limiter, or None.
+
+    Returns None — meaning "use the in-process limiter" — when the backend is
+    not Redis, when redis-py is absent, or when the server does not answer a
+    PING. Connecting lazily and discovering the failure on the first refused
+    request would be worse: the limiter would fail open under exactly the load
+    that made it matter, and the startup log would still say Redis.
+
+    The PING is what makes `rate_limiter_ready` in the startup log mean
+    something. Without it the log would report `RedisRateLimiter` for a host
+    that does not exist.
+    """
+    if getattr(settings, "rate_limit_backend", "memory") != "redis":
+        return None
+    if not settings.rate_limit_enabled:
+        return None
+
+    try:
+        from redis import asyncio as aioredis
+    except ImportError:  # pragma: no cover - redis is a core dependency
+        logger.warning("rate_limit_redis_unavailable", detail="redis-py is not installed.")
+        return None
+
+    client = aioredis.from_url(
+        settings.redis_url,
+        socket_connect_timeout=2,
+        socket_timeout=2,
+        health_check_interval=30,
+    )
+    try:
+        await client.ping()
+    except Exception as exc:
+        # Degraded, not dead: `build_limiter` falls back to the in-process
+        # limiter, which still bounds a single container. Logged at warning
+        # because a shared limiter that is quietly per-process multiplies the
+        # real ceiling by the number of replicas.
+        logger.warning(
+            "rate_limit_redis_unreachable",
+            error_type=type(exc).__name__,
+            detail="Falling back to the in-process limiter; it is NOT shared.",
+        )
+        await client.aclose()
+        return None
+
+    return client
 
 
 @asynccontextmanager
@@ -97,10 +149,53 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             detail="Set AURA_CLERK_ISSUER to enable authenticated endpoints.",
         )
 
+    # One limiter per process, built here so it outlives individual requests.
+    # The widget boundary is the only thing that consults it; see
+    # `core/ratelimit.py` for why the first-party API is still unbounded.
+    #
+    # The Redis client is built here rather than inside `build_limiter` so the
+    # limiter module stays free of a hard redis dependency and remains unit
+    # testable with a fake. `redis_client=None` was passed unconditionally
+    # until Request Y, which meant `rate_limit_backend=redis` quietly selected
+    # the in-process limiter: the setting existed, the class existed, and
+    # nothing connected the two. With one container that was invisible; with
+    # two it would have doubled the real ceiling.
+    if getattr(app.state, "rate_limiter", None) is None:
+        app.state.rate_limiter = build_limiter(
+            settings, redis_client=await _rate_limit_redis(settings)
+        )
+    logger.info(
+        "rate_limiter_ready",
+        backend=type(app.state.rate_limiter).__name__,
+        widget_boundary=settings.widget_enabled,
+    )
+
+    # One probe per process, so a cached verdict is shared by every readiness
+    # request rather than each one starting its own model load. Constructing it
+    # does not load anything -- the first `/health/ready` call does.
+    if getattr(app.state, "embedding_probe", None) is None:
+        app.state.embedding_probe = EmbeddingReadinessProbe(settings)
+    logger.info(
+        "readiness_probes_ready",
+        redis_required=redis_required(settings),
+        embedding_ttl_seconds=settings.health_embedding_ttl_seconds,
+    )
+
     try:
         yield
     finally:
         logger.info("application_stopping")
+        probe = getattr(app.state, "embedding_probe", None)
+        if probe is not None:
+            await probe.aclose()
+        # Close the limiter's connection pool before the engine, so a slow
+        # Redis cannot hold shutdown open after the database is already gone.
+        closer = getattr(getattr(app.state, "rate_limiter", None), "aclose", None)
+        if callable(closer):
+            try:
+                await closer()
+            except Exception as exc:  # pragma: no cover - shutdown is best effort
+                logger.warning("rate_limiter_close_failed", error_type=type(exc).__name__)
         await dispose_engine()
 
 
@@ -144,6 +239,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     else:
         logger.warning("cors_no_origins_configured", detail="Browser clients blocked.")
 
+    # Registered AFTER the global CORSMiddleware, which is what puts it
+    # OUTSIDE it: Starlette prepends each `add_middleware` call to the stack,
+    # so the last one registered is the first one to see a request.
+    #
+    # That ordering is load-bearing and was wrong on the first attempt. The
+    # global middleware answers preflights itself, and it answers them with a
+    # 400 for any origin outside its own static allowlist -- which is every
+    # customer domain. With it on the outside, no widget preflight ever
+    # reached the per-widget check. `TestCors` is what caught it.
+    #
+    # This middleware handles only `/api/v1/widget/...` and passes every other
+    # path straight through, so first-party CORS behaviour is unchanged --
+    # asserted by `test_first_party_paths_are_untouched_by_the_widget_middleware`.
+    app.add_middleware(WidgetCORSMiddleware)
+
     # --- Correlation ID + request size guard --------------------------------
     @app.middleware("http")
     async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -152,32 +262,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         The upload route enforces its own (larger) streaming limit, so it is
         exempt here; this guard protects JSON endpoints from a large body being
         buffered before validation.
+
+        The correlation ID is also bound into structlog's context variables so
+        that *every* log line emitted while handling this request carries it,
+        not only the lines the exception handlers write. Without that binding
+        `merge_contextvars` (see `core/logging.py`) has nothing to merge, and a
+        user reporting the ID from an error envelope cannot be matched to the
+        warning the failing component logged a few frames earlier.
         """
-        request.state.correlation_id = new_correlation_id()
+        correlation_id = new_correlation_id()
+        request.state.correlation_id = correlation_id
+        # `clear_contextvars` first: the worker's context is reused across
+        # requests, so a key bound by a previous one would otherwise leak into
+        # this request's log lines.
+        structlog.contextvars.clear_contextvars()
+        structlog.contextvars.bind_contextvars(correlation_id=correlation_id)
 
-        content_length = request.headers.get("content-length")
-        is_upload = request.url.path.endswith("/documents") and request.method == "POST"
-        if content_length and not is_upload:
-            try:
-                declared = int(content_length)
-            except ValueError:
-                declared = 0
-            if declared > settings.max_request_bytes:
-                return JSONResponse(
-                    status_code=413,
-                    content=error_body(
-                        ErrorCode.PAYLOAD_TOO_LARGE,
-                        "Request body is too large.",
-                        request.state.correlation_id,
-                    ),
-                )
+        try:
+            content_length = request.headers.get("content-length")
+            is_upload = request.url.path.endswith("/documents") and request.method == "POST"
+            if content_length and not is_upload:
+                try:
+                    declared = int(content_length)
+                except ValueError:
+                    declared = 0
+                if declared > settings.max_request_bytes:
+                    return JSONResponse(
+                        status_code=413,
+                        content=error_body(
+                            ErrorCode.PAYLOAD_TOO_LARGE,
+                            "Request body is too large.",
+                            correlation_id,
+                        ),
+                        headers={"X-Correlation-ID": correlation_id},
+                    )
 
-        response = await call_next(request)
-        response.headers["X-Correlation-ID"] = request.state.correlation_id
-        # Conservative hardening headers; this API serves JSON only.
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        return response
+            response = await call_next(request)
+            response.headers["X-Correlation-ID"] = correlation_id
+            # Conservative hardening headers; this API serves JSON only.
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+        finally:
+            structlog.contextvars.clear_contextvars()
 
     # --- Exception handlers -------------------------------------------------
     app.add_exception_handler(AuraError, aura_error_handler)

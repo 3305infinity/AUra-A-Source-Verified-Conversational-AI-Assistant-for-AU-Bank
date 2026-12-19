@@ -157,8 +157,17 @@ async def search(
     except RetrievalError as exc:
         # The embedding provider is down. 503 with a plain message: the
         # exception text can name a model or a local path, and neither belongs
-        # in a response body. The detail goes to the log, not the client.
-        logger.warning("retrieval_unavailable", error_type=type(exc).__name__)
+        # in a response body. The detail goes to the log, not the client --
+        # which means it has to actually be logged. Recording only the type
+        # leaves "RetrievalError" and nothing else, so an operator cannot tell
+        # a missing model file from an out-of-memory kill from a bad dimension.
+        logger.warning(
+            "retrieval_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+            cause_type=type(exc.__cause__).__name__ if exc.__cause__ else None,
+            cause=str(exc.__cause__) if exc.__cause__ else None,
+        )
         raise ProviderUnavailableError(
             "Search is temporarily unavailable. Please try again shortly."
         ) from exc

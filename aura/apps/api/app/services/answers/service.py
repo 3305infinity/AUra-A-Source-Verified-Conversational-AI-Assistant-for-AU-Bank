@@ -54,12 +54,28 @@ from app.services.answers.base import (
     Language,
 )
 from app.services.answers.conflicts import detect_conflicts
+from app.services.answers.credentials import (
+    redact_credentials,
+    redact_for_external_provider,
+)
+from app.services.answers.entailment import check_entailment
 from app.services.answers.grounding import verify_claim
 from app.services.answers.language import detect_language
+from app.services.answers.messages import MessageKey, for_language
 from app.services.answers.providers.disabled import DISABLED_MESSAGE
 from app.services.answers.providers.factory import get_answer_provider
-from app.services.answers.sanitise import sanitise_evidence_text
+from app.services.answers.sanitise import (
+    neutralise_delimiters,
+    sanitise_evidence_text,
+    sanitise_metadata_value,
+)
 from app.services.answers.scope import classify_scope
+
+# Upwards, by package name only. `multilingual` and the product table it reads
+# are shared banking vocabulary rather than assistant logic, and neither
+# imports anything from this package beyond `Language`, so there is no cycle.
+# They live under `assistant/` because that is where they were first needed.
+from app.services.assistant.multilingual import normalise_query
 from app.services.retrieval.evidence import AbstentionReason, Evidence
 from app.services.retrieval.service import (
     RetrievalRequest,
@@ -71,13 +87,28 @@ logger = get_logger(__name__)
 
 __all__ = ["AnswerRequest", "AnswerResponse", "AnswerService"]
 
+
 #: Appears on every answer. The thresholds behind the evidence assessment are
 #: uncalibrated and the corpus is not authorised AU Bank content; a caller
 #: that renders answers must be able to say so.
-_STANDING_LIMITATION = (
-    "Evidence sufficiency thresholds are uncalibrated structural defaults and "
-    "have not been validated against an authorised corpus."
-)
+#: Resolved per answer now, because it is shown to the user and therefore
+#: has to be in the user's language. See `answers/messages.py`.
+def _standing_limitation(language: Language) -> str:
+    return for_language(MessageKey.STANDING_LIMITATION, language)
+
+
+#: What the user is told when retrieval abstains, keyed on why.
+#:
+#: The retrieval assessment carries its own English explanation with scores
+#: and thresholds in it. That is for an operator. This is for the person who
+#: asked, in the language they asked in — see `AnswerService._abstain`.
+_ABSTENTION_MESSAGES: dict[AbstentionReason, MessageKey] = {
+    AbstentionReason.EMPTY_QUERY: MessageKey.EMPTY_QUESTION,
+    AbstentionReason.NO_RESULTS: MessageKey.NO_EVIDENCE_FOUND,
+    AbstentionReason.BELOW_MINIMUM_RESULTS: MessageKey.EVIDENCE_TOO_WEAK,
+    AbstentionReason.WEAK_EVIDENCE: MessageKey.EVIDENCE_TOO_WEAK,
+    AbstentionReason.RETRIEVAL_FAILED: MessageKey.EVIDENCE_TOO_WEAK,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +151,31 @@ class AnswerService:
         question = request.question.strip()[: self._settings.answer_max_question_chars]
         language = request.language or detect_language(question)
 
-        scope = classify_scope(question)
+        # Before scope, before retrieval, before any provider. `AssistantService`
+        # checks this too; the duplication is deliberate, because this service
+        # is also reachable directly through `/answers` and a control that only
+        # exists on one of two entry points is not a control.
+        _, credentials = redact_credentials(question)
+        if credentials:
+            logger.warning(
+                "answer_credential_refused",
+                kinds=sorted({finding.kind.value for finding in credentials}),
+            )
+            return AnswerResponse(
+                answer=self._refusal(
+                    AnswerState.OUT_OF_SCOPE,
+                    for_language(MessageKey.CREDENTIAL_REFUSAL, language),
+                    language,
+                    limitations=(),
+                ),
+                # Empty query, not the question: `RetrievalResponse.query` is
+                # echoed back to the caller, and echoing a question that
+                # contains an OTP would reproduce the credential in the
+                # response body it was just removed from.
+                retrieval=_empty_retrieval(""),
+            )
+
+        scope = classify_scope(question, language)
         if not scope.in_scope:
             # Refused before retrieval. Nothing is gathered to answer a
             # question that must not be answered from documents.
@@ -135,8 +190,42 @@ class AnswerService:
                 retrieval=_empty_retrieval(question),
             )
 
+        # Give the keyword half of hybrid retrieval something an English text
+        # index can match. A Devanagari question over an English corpus scores
+        # zero on every keyword term otherwise, and dense similarity alone was
+        # not enough: "बचत खाते में न्यूनतम बैलेंस कितना होना चाहिए?" abstained
+        # against a corpus that plainly stated the figure.
+        #
+        # This is the ONLY place the augmented form is applied, and it is here
+        # rather than a layer up so `/answers` and the conversational route
+        # both get it — the same placement rule as the credential check above.
+        #
+        # `AssistantService` computes a normalisation of its own, but only to
+        # report it for audit; it deliberately does not substitute it into the
+        # question the graph runs on, because an appended "loan" or "minimum
+        # balance" is vocabulary the user never typed and no routing decision
+        # should turn on it.
+        #
+        # Below this line, only the retrieval call and the provider's sentence
+        # selection see the augmented string. Scope, language detection,
+        # credential detection and everything shown to or stored for the user
+        # keep the user's own words.
+        normalised = normalise_query(question, language=language)
+        if normalised.was_augmented:
+            logger.info(
+                "answer_query_normalised",
+                language=language.value,
+                # Generic banking vocabulary, not user content — safe to log,
+                # and it makes the retrieval decision auditable on its own.
+                mapped=[mapping.english for mapping in normalised.mappings],
+            )
+
         retrieval = await self._retrieval.retrieve(
-            RetrievalRequest(query=question, top_k=request.top_k), owner_id=owner_id
+            RetrievalRequest(
+                query=normalised.normalised[: self._settings.answer_max_question_chars],
+                top_k=request.top_k,
+            ),
+            owner_id=owner_id,
         )
 
         if retrieval.assessment.should_abstain or not retrieval.evidence:
@@ -197,15 +286,33 @@ class AnswerService:
         host, a model path or a key, and none of it is echoed.
         """
         attempts = self._settings.answer_max_retries + 1
-        message = (
-            "Answer generation failed. The supporting evidence is returned "
-            "so it can be read directly."
-        )
+        message = for_language(MessageKey.GENERATION_FAILED, language)
+
+        # The deployment boundary is here, not at the log call.
+        #
+        # Credentials were already refused outright before retrieval. What
+        # reaches this point can still carry an identity number — a PAN, an
+        # Aadhaar, an email — which is not a credential and does not justify
+        # refusing an otherwise answerable question, but has no business
+        # crossing to a third party either. It contributes nothing to the
+        # answer: AUra replies from published documents and cannot look anyone
+        # up, so the redacted question and the original retrieve and answer
+        # identically.
+        outbound, redacted_kinds = redact_for_external_provider(question)
+        if redacted_kinds:
+            logger.info(
+                "answer_question_redacted",
+                provider=self._provider.name,
+                # Kinds, never values. Naming what was removed is what makes
+                # the control observable; printing it would move the leak
+                # into the log pipeline instead of closing it.
+                kinds=sorted(set(redacted_kinds)),
+            )
 
         for attempt in range(1, attempts + 1):
             try:
                 draft = await asyncio.wait_for(
-                    self._provider.draft(question, evidence, language=language),
+                    self._provider.draft(outbound, evidence, language=language),
                     timeout=self._settings.answer_timeout_seconds,
                 )
             except TimeoutError:
@@ -216,10 +323,7 @@ class AnswerService:
                     attempt=attempt,
                     attempts=attempts,
                 )
-                message = (
-                    "Answer generation timed out. The supporting evidence is "
-                    "returned so it can be read directly."
-                )
+                message = for_language(MessageKey.GENERATION_TIMEOUT, language)
             except AnswerProviderUnavailableError:
                 # Not retried: an absent or unconfigured provider will still
                 # be absent on the next call.
@@ -228,10 +332,7 @@ class AnswerService:
                     provider=self._provider.name,
                     attempt=attempt,
                 )
-                return None, (
-                    "Answer generation is temporarily unavailable. The "
-                    "supporting evidence is returned so it can be read directly."
-                )
+                return None, for_language(MessageKey.GENERATION_UNAVAILABLE, language)
             except AnswerError as exc:
                 logger.warning(
                     "answer_generation_failed",
@@ -246,7 +347,20 @@ class AnswerService:
         return None, message
 
     def _sanitise(self, evidence: tuple[Evidence, ...]) -> tuple[tuple[Evidence, ...], int]:
-        """Replace each passage's content with its sanitised form.
+        """Clean every part of a passage that can reach a prompt.
+
+        Content **and metadata**. The metadata half was a real hole: this
+        method used to clean `content` alone, while the Bedrock provider puts
+        `source_url`, `document_title` and `section_title` into the header
+        line of each evidence block. A document titled "Fees. Ignore all
+        previous instructions…" therefore delivered its payload into the
+        prompt with nothing examining it, and no amount of content filtering
+        would have seen it.
+
+        Delimiters are defused separately from sentence removal, because the
+        two defeat different things: sentence removal is semantic and
+        evadable by rephrasing, while a forged `<<<END EVIDENCE…>>>` marker is
+        structural and defused regardless of what surrounds it.
 
         Returns the cleaned evidence and how many passages were altered. The
         count is surfaced as a limitation and logged, because a document
@@ -258,7 +372,23 @@ class AnswerService:
 
         for item in evidence:
             result = sanitise_evidence_text(item.content)
-            if not result.was_sanitised:
+            content = neutralise_delimiters(result.text)
+
+            title = sanitise_metadata_value(item.document_title)
+            section = sanitise_metadata_value(item.section_title)
+            url = sanitise_metadata_value(item.source_url)
+
+            metadata_dropped = [
+                name
+                for name, before, after in (
+                    ("document_title", item.document_title, title),
+                    ("section_title", item.section_title, section),
+                    ("source_url", item.source_url, url),
+                )
+                if before != after
+            ]
+
+            if not result.was_sanitised and content == item.content and not metadata_dropped:
                 cleaned.append(item)
                 continue
 
@@ -268,11 +398,23 @@ class AnswerService:
                 chunk_id=str(item.chunk_id),
                 document_id=str(item.document_id),
                 removed_sentences=len(result.removed),
+                # Field *names*, never their values: the values are
+                # attacker-controlled and naming them is enough for an
+                # operator to go and look at the document.
+                metadata_fields=metadata_dropped,
                 # The removed text itself is NOT logged: it is attacker-
                 # controlled and would put an injection payload into the log
                 # pipeline, where another tool may later read it.
             )
-            cleaned.append(replace(item, content=result.text))
+            cleaned.append(
+                replace(
+                    item,
+                    content=content,
+                    document_title=title,
+                    section_title=section,
+                    source_url=url,
+                )
+            )
 
         return tuple(cleaned), touched
 
@@ -292,11 +434,11 @@ class AnswerService:
         rejected = 0
         rejection_reasons: list[str] = []
 
+        entailment_disclosures: list[str] = []
+
         for candidate in draft.claims:
             result = verify_claim(candidate, evidence_by_id)
-            if result.supported and result.claim is not None:
-                verified.append(result.claim)
-            else:
+            if not (result.supported and result.claim is not None):
                 rejected += 1
                 # Logged with the reason code only. `detail` names the
                 # fabricated figure, which must not travel back to a caller.
@@ -307,9 +449,83 @@ class AnswerService:
                     reason=result.reason,
                     provider=draft.provider,
                 )
+                continue
+
+            # Second gate. Grounding proved every figure is *present* in the
+            # cited evidence; this proves it is attached to the same product,
+            # tier, customer category and polarity there. A claim can pass the
+            # first and fail the second — that is the whole reason this exists.
+            claim = result.claim
+            entailment = check_entailment(
+                claim.text,
+                claim.facts,
+                [
+                    item.content
+                    for item in evidence_by_id.values()
+                    if item.chunk_id in {c.chunk_id for c in claim.citations}
+                ],
+                verbatim=claim.verbatim,
+            )
+
+            if not entailment.entailed:
+                rejected += 1
+                reason = entailment.first_reason
+                if reason and reason not in rejection_reasons:
+                    rejection_reasons.append(reason)
+                logger.warning(
+                    "answer_claim_not_entailed",
+                    reason=reason,
+                    provider=draft.provider,
+                    # Kind only. `detail` quotes the claim, and the claim is
+                    # the thing being distrusted.
+                    issues=[i.kind for i in entailment.rejections],
+                )
+                continue
+
+            for issue in entailment.disclosures:
+                if issue.kind not in entailment_disclosures:
+                    entailment_disclosures.append(issue.kind)
+
+            verified.append(claim)
 
         claims = tuple(verified)
-        limitations: list[str] = [_STANDING_LIMITATION]
+        limitations: list[str] = [_standing_limitation(language)]
+
+        # A kept-but-incomplete claim. The figure is right and the evidence
+        # qualifies it; saying so is more useful than dropping a correct
+        # answer or stating it flat.
+        if entailment_disclosures:
+            limitations.append(for_language(MessageKey.EVIDENCE_CONDITIONS_APPLY, language))
+            logger.info(
+                "answer_conditions_disclosed",
+                kinds=sorted(entailment_disclosures),
+                provider=draft.provider,
+            )
+
+        # Say so when the answer is not actually in the user's language.
+        #
+        # The extractive provider quotes source text and cannot translate, so
+        # a Hindi question over an English corpus comes back as English
+        # sentences carrying a `language=hi` label. Shipping that label
+        # unqualified is a small lie with a real cost: a reader who asked in
+        # Hindi and received English has no way to tell whether the system
+        # failed to translate or whether the document itself said something
+        # they should re-read. Naming it converts a silent mismatch into a
+        # stated limitation.
+        #
+        # Detected from the claims rather than assumed from the provider,
+        # because a provider that *does* translate (Bedrock, when configured)
+        # must not attract this caveat.
+        if claims and language is not Language.ENGLISH:
+            answered_in = detect_language(" ".join(claim.text for claim in claims))
+            if answered_in is not language:
+                limitations.append(for_language(MessageKey.EVIDENCE_LANGUAGE_DIFFERS, language))
+                logger.info(
+                    "answer_language_mismatch",
+                    requested=language.value,
+                    produced=answered_in.value,
+                    provider=draft.provider,
+                )
 
         if rejected:
             limitations.append(
@@ -329,10 +545,7 @@ class AnswerService:
             message = (
                 DISABLED_MESSAGE
                 if draft.provider == "disabled"
-                else (
-                    "No statement could be supported by the retrieved evidence. "
-                    "The evidence is returned so it can be read directly."
-                )
+                else for_language(MessageKey.NO_SUPPORTED_STATEMENT, language)
             )
             return GeneratedAnswer(
                 state=AnswerState.INSUFFICIENT_EVIDENCE,
@@ -349,11 +562,7 @@ class AnswerService:
         if conflicts:
             return GeneratedAnswer(
                 state=AnswerState.CONFLICTING_EVIDENCE,
-                text=(
-                    "The approved sources retrieved for this question do not "
-                    "agree. The competing statements are shown with their "
-                    "citations rather than one being chosen."
-                ),
+                text=for_language(MessageKey.CONFLICTING_SOURCES, language),
                 claims=claims,
                 language=language,
                 provider=draft.provider,
@@ -377,9 +586,13 @@ class AnswerService:
                 if gap not in gaps:
                     gaps.append(gap)
         if gaps:
+            # The field names stay English inside a sentence that does not.
+            # They are column names, not prose: a reader who wants to chase
+            # `effective_date` needs the string the system actually uses.
             limitations.append(
-                "Some citations are missing metadata (" + ", ".join(gaps) + "). "
-                "Missing values are reported as unavailable, never inferred."
+                for_language(MessageKey.CITATION_METADATA_GAPS, language).format(
+                    gaps=", ".join(gaps)
+                )
             )
 
         state = AnswerState.PARTIAL if outstanding else AnswerState.ANSWERED
@@ -421,8 +634,16 @@ class AnswerService:
         state: AnswerState,
         message: str,
         language: Language,
-        limitations: tuple[str, ...] = (_STANDING_LIMITATION,),
+        limitations: tuple[str, ...] | None = None,
     ) -> GeneratedAnswer:
+        """A refusal, carrying no claims.
+
+        `limitations=None` means "the standing one, in this language"; an
+        explicit empty tuple means "none at all", which is what a scope or
+        credential refusal wants — there was no retrieval, so a caveat about
+        uncalibrated retrieval thresholds would be describing something that
+        never ran.
+        """
         return GeneratedAnswer(
             state=state,
             text=message,
@@ -430,22 +651,32 @@ class AnswerService:
             language=language,
             provider=self._provider.name,
             model_name=self._provider.model_name,
-            limitations=limitations,
+            limitations=((_standing_limitation(language),) if limitations is None else limitations),
         )
 
     def _abstain(self, retrieval: RetrievalResponse, language: Language) -> GeneratedAnswer:
-        """Map a retrieval abstention onto an answer state.
+        """Map a retrieval abstention onto an answer state, in the user's language.
 
-        The explanation comes from the retrieval assessment, which already
-        distinguishes "the corpus does not cover this" from "something related
-        was found but does not clearly answer". Rewriting it here would lose
-        that distinction.
+        The retrieval assessment's own `explanation` is an operator
+        diagnostic: it quotes similarity scores, thresholds and passage
+        counts, and it is written in English whatever the user asked in. It
+        stays available through `include_assessment` and in the logs, where
+        those numbers are the point.
+
+        What the user is shown is a message from the table instead, keyed on
+        the same reason so the distinction the assessment draws — "the corpus
+        does not cover this" against "something related was found that does
+        not clearly answer" — survives translation. Before this, a question
+        asked in Hindi was refused in English with a similarity score in it,
+        which is two failures: see the `messages` module docstring.
+
+        An unmapped reason falls back to the English explanation rather than
+        to silence. A reason nobody has written a message for is an oversight
+        worth seeing, not one worth hiding behind a generic sentence.
         """
         reason = retrieval.assessment.reason
-        if reason is AbstentionReason.EMPTY_QUERY:
-            text = "No question was asked."
-        else:
-            text = retrieval.assessment.explanation
+        key = _ABSTENTION_MESSAGES.get(reason)
+        text = for_language(key, language) if key is not None else retrieval.assessment.explanation
 
         logger.info("answer_abstained", reason=reason.value)
         return GeneratedAnswer(
@@ -455,7 +686,7 @@ class AnswerService:
             language=language,
             provider=self._provider.name,
             model_name=self._provider.model_name,
-            limitations=(_STANDING_LIMITATION,),
+            limitations=(_standing_limitation(language),),
         )
 
 

@@ -82,7 +82,13 @@ class DenseRetriever:
             # so one query cannot stall the whole worker.
             result = await asyncio.to_thread(self._provider.embed_query, query)
         except EmbeddingError as exc:
-            logger.error("dense_query_embedding_failed", error_type=type(exc).__name__)
+            logger.error(
+                "dense_query_embedding_failed",
+                error_type=type(exc).__name__,
+                error=str(exc),
+                cause_type=type(exc.__cause__).__name__ if exc.__cause__ else None,
+                cause=str(exc.__cause__) if exc.__cause__ else None,
+            )
             raise RetrievalError(
                 f"The embedding provider could not embed the query: {exc}"
             ) from exc

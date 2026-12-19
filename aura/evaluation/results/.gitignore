@@ -1,0 +1,10 @@
+# Evaluation runs are reproducible from a documented command, and a results
+# directory that accumulates every local run turns `git status` into noise.
+#
+# `latest/` is the exception and is committed: the report in docs/evaluation.md
+# quotes it, and a quoted figure with no artefact behind it is a figure nobody
+# can check.
+*
+!.gitignore
+!latest/
+!latest/**

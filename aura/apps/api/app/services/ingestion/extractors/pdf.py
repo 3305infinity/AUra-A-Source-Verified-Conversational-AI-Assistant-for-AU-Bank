@@ -99,6 +99,11 @@ _COLUMN_GAP = re.compile(r" {2,}")
 #: What a preserved column boundary looks like in extracted text.
 COLUMN_SEPARATOR = " | "
 
+#: Fallback page cap for callers that construct an extractor directly. The
+#: configured value (`Settings.pdf_max_pages`) is what the running system uses;
+#: see the note there for why a byte cap alone does not bound parsing work.
+DEFAULT_MAX_PAGES = 2000
+
 _SENTENCE_TAIL = (".", ",", ";", "?", "!")
 
 #: Footnote and condition markers that must never be stripped.
@@ -114,8 +119,11 @@ class _Section:
 class PDFExtractor(Extractor):
     extensions = frozenset({".pdf"})
 
-    def __init__(self, ocr: OCRProvider | None = None) -> None:
+    def __init__(
+        self, ocr: OCRProvider | None = None, *, max_pages: int = DEFAULT_MAX_PAGES
+    ) -> None:
         self._ocr = ocr
+        self._max_pages = max_pages
 
     def extract(self, path: Path, *, original_filename: str) -> ExtractionResult:
         try:
@@ -158,7 +166,31 @@ class PDFExtractor(Extractor):
         ocr_pages = 0
         tabular_lines = 0
 
-        for index, page in enumerate(reader.pages, start=1):
+        # Bound the work before entering the loop. `len(reader.pages)` is read
+        # from the page tree, so it is known without parsing any content.
+        total_pages = len(reader.pages)
+        pages_to_read = min(total_pages, self._max_pages)
+        truncated = pages_to_read < total_pages
+        if truncated:
+            # Loud, not silent: an operator must be able to tell a truncated
+            # document from a short one, and an answer built on a truncated
+            # document must be traceable to that fact.
+            warnings.append(
+                ExtractionWarning(
+                    WarningCode.TRUNCATED,
+                    f"PDF declares {total_pages} pages; only the first "
+                    f"{pages_to_read} were extracted. Raise "
+                    f"AURA_PDF_MAX_PAGES to index the rest.",
+                )
+            )
+            logger.warning(
+                "pdf_page_limit_exceeded",
+                declared_pages=total_pages,
+                extracted_pages=pages_to_read,
+                limit=self._max_pages,
+            )
+
+        for index, page in enumerate(reader.pages[:pages_to_read], start=1):
             try:
                 raw = page.extract_text() or ""
             except Exception as exc:
@@ -226,7 +258,12 @@ class PDFExtractor(Extractor):
                 )
 
         metadata: dict[str, Any] = {
-            "page_count": len(reader.pages),
+            # The declared count, even when truncated — a citation that says
+            # "page 7 of 40000" should not be able to claim the document was
+            # 2000 pages long.
+            "page_count": total_pages,
+            "pages_extracted": pages_to_read,
+            "pages_truncated": truncated,
             "pages_with_text": len({s.page_number for s in segments if s.page_number}),
             "pages_without_text": scanned_pages,
             "pages_ocr_recovered": ocr_pages,
@@ -257,7 +294,8 @@ class PDFExtractor(Extractor):
 
         logger.info(
             "pdf_extracted",
-            pages=len(reader.pages),
+            pages=pages_to_read,
+            declared_pages=total_pages,
             sections=len(segments),
             pages_ocr=ocr_pages,
             tabular_lines=tabular_lines,

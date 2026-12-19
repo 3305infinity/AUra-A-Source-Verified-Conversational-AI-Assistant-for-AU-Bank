@@ -1,8 +1,13 @@
 # --- Secrets -----------------------------------------------------------------
-# Never commit a real environment file. .env.example is the only one tracked.
+# Never commit a real environment file. Only *.example templates are tracked.
 .env
 .env.*
 !.env.example
+# `!.env.example` un-ignores only that exact name, so `.env.*` was silently
+# swallowing deploy/.env.production.example -- a placeholders-only template
+# that bootstrap.sh and docs/deployment.md both depend on, and that nobody
+# would have noticed was missing until a deploy needed it.
+!.env.*.example
 *.pem
 *.key
 secrets/
@@ -47,3 +52,8 @@ models/
 .idea/
 .DS_Store
 Thumbs.db
+
+# --- Scratch -----------------------------------------------------------------
+# Ad-hoc output from manual verification runs: API responses, dumps, logs.
+# Useful while debugging, never part of the source.
+.tmp-demo/

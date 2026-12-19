@@ -69,6 +69,64 @@ class Settings(BaseSettings):
     # comma-separated form documented in .env.example would fail to parse.
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
+    # --- Embeddable widget (Request X) ---------------------------------------
+    # Signing key for widget session tokens. These are AUra-issued, symmetric
+    # and short-lived; they are NOT Clerk tokens and are verified by a separate
+    # code path (`app/services/widget/tokens.py`).
+    #
+    # Empty disables the public widget boundary entirely, which is the default
+    # and the fail-closed position: no key, no sessions, no anonymous access.
+    # It is never auto-generated. A key regenerated on each worker boot would
+    # make tokens unverifiable across a multi-process deployment, and one
+    # generated and persisted silently would be a credential nobody knew they
+    # had to rotate.
+    widget_session_secret: str = ""
+    #: Short by design. The widget renews silently, so the ceiling on a stolen
+    #: token matters more than the renewal cost.
+    widget_session_ttl_seconds: Annotated[int, Field(ge=60, le=86400)] = 1800
+    #: Hard ceiling on a conversation held by one anonymous session.
+    widget_max_messages_per_session: Annotated[int, Field(ge=1, le=1000)] = 50
+    #: Require an Origin header matching the widget's allowlist. Off only for
+    #: local non-browser testing; `_validate_production_safety` forbids that in
+    #: production.
+    widget_require_origin: bool = True
+
+    # --- Rate limiting (Request X) -------------------------------------------
+    # Request V recorded the absence of rate limiting as an outstanding risk.
+    # It is implemented here for the public widget boundary specifically,
+    # because that boundary is anonymous and internet-facing. The first-party
+    # API is still protected only by authentication; see docs/security-model.md
+    # -- do not read these settings as covering it.
+    rate_limit_enabled: bool = True
+    #: Token-bucket capacity and refill for session creation, per client key.
+    rate_limit_session_per_minute: Annotated[int, Field(ge=1, le=10000)] = 10
+    #: Questions per minute within an established widget session.
+    rate_limit_messages_per_minute: Annotated[int, Field(ge=1, le=10000)] = 12
+    #: Per-widget ceiling across all sessions, so one embed cannot be used to
+    #: amplify load by opening unlimited sessions.
+    rate_limit_widget_per_minute: Annotated[int, Field(ge=1, le=100000)] = 120
+    #: "memory" is per-process and therefore per-worker: correct for a single
+    #: process, an undercount of the true limit across several. "redis" shares
+    #: one counter across workers. Documented rather than defaulted to redis,
+    #: because a limiter that fails closed when Redis is down would take the
+    #: API with it.
+    rate_limit_backend: Literal["memory", "redis"] = "memory"
+
+    # --- Readiness probes ----------------------------------------------------
+    #: How long a *successful* embedding probe is trusted. A provider that
+    #: embedded 30 seconds ago has not lost its weights since; re-running real
+    #: inference on every orchestrator poll would make readiness the most
+    #: expensive endpoint in the service.
+    health_embedding_ttl_seconds: Annotated[float, Field(ge=0, le=3600)] = 300.0
+    #: How long a *failed* probe is trusted before retrying. Much shorter than
+    #: the success TTL so a recovered dependency is noticed quickly, long
+    #: enough not to hammer a broken one.
+    health_embedding_failure_ttl_seconds: Annotated[float, Field(ge=0, le=600)] = 30.0
+    #: How long a readiness request waits for an in-flight probe before
+    #: answering `initialising`. The first probe loads a ~2.2 GB model; holding
+    #: the response for that long makes the probe itself look like a hang.
+    health_embedding_timeout_seconds: Annotated[float, Field(ge=0.1, le=60)] = 2.0
+
     # --- Clerk ---------------------------------------------------------------
     clerk_issuer: str = ""
     clerk_jwks_url: str = ""
@@ -101,6 +159,20 @@ class Settings(BaseSettings):
     max_upload_bytes: Annotated[int, Field(ge=1024, le=1_073_741_824)] = 26_214_400
     max_request_bytes: Annotated[int, Field(ge=1024, le=67_108_864)] = 1_048_576
     max_media_upload_bytes: Annotated[int, Field(ge=1024, le=5_368_709_120)] = 209_715_200
+
+    # A byte cap does not bound the work a PDF costs to parse. Page objects
+    # compress extremely well, so a file comfortably inside `max_upload_bytes`
+    # can declare six figures of pages: measured at ~0.8 ms/page, a 25 MB
+    # upload is roughly two minutes of CPU and well over a hundred thousand
+    # segments, each of which goes on to be chunked and embedded. The page
+    # count is therefore bounded separately from the byte count.
+    #
+    # 2000 is far above any genuine AU Bank document — a Schedule of Charges
+    # runs to tens of pages, an annual report to a few hundred — while costing
+    # under two seconds. Extraction is truncated rather than refused, so a
+    # legitimate document over the cap still yields its content with a
+    # TRUNCATED warning instead of failing outright.
+    pdf_max_pages: Annotated[int, Field(ge=1, le=100_000)] = 2000
 
     # --- Embeddings ----------------------------------------------------------
     embedding_provider: Literal["fake", "bge_m3"] = "fake"
@@ -174,7 +246,7 @@ class Settings(BaseSettings):
     # Path to the approved-source allowlist. A missing file means an EMPTY
     # allowlist, so nothing is crawlable — never "allow everything".
     crawl_allowlist_path: Path = Path("./config/approved_sources.yaml")
-    crawl_user_agent: str = "AUraBot/0.2 (+https://www.aubank.in; AU Bank knowledge ingestion)"
+    crawl_user_agent: str = "AUraBot/0.2 (+https://www.au.bank.in; AU Bank knowledge ingestion)"
     crawl_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 20.0
     crawl_connect_timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 5.0
     crawl_max_redirects: Annotated[int, Field(ge=0, le=10)] = 3
@@ -183,6 +255,24 @@ class Settings(BaseSettings):
     crawl_min_interval_seconds: Annotated[float, Field(ge=0, le=3600)] = 2.0
     crawl_respect_robots: bool = True
     crawl_default_frequency_hours: Annotated[int, Field(ge=1, le=8760)] = 24
+    # Pace every worker through Redis rather than per-process. The in-process
+    # limiter is correct for one worker and wrong for four: four workers each
+    # honouring an 8-second gap locally produce a request every 2 seconds at
+    # the origin. Falls back to the local limiter if Redis is unreachable, so
+    # losing Redis slows the crawl down rather than removing its pacing.
+    crawl_shared_pacing: bool = True
+    # Where captured sitemap XML lives. Discovery reads these rather than
+    # fetching, because the sitemap sits behind the same edge protection as
+    # the rest of the site.
+    crawl_sitemap_dir: Path = Path("./var/discovery")
+    crawl_sitemap_roots: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: ["https://www.au.bank.in/sitemap-index.xml"]
+    )
+    # Upper bound on how many inventory URLs one refresh run will attempt.
+    crawl_refresh_max_urls: Annotated[int, Field(ge=1, le=10_000)] = 250
+    # A refresh whose heartbeat is older than this is assumed to have lost its
+    # worker and is reaped as INTERRUPTED — never as a success.
+    crawl_run_stale_after_minutes: Annotated[int, Field(ge=1, le=1440)] = 60
     # Rendering is a separate, explicit capability. `disabled` is the default;
     # Playwright is a large install and a headless browser is extra attack
     # surface, so it is opt-in per deployment.
@@ -260,10 +350,12 @@ class Settings(BaseSettings):
     # `mock` is a test fixture that can be scripted to fabricate on demand, and
     # is refused in production below.
     #
-    # There is deliberately no hosted-LLM provider: sending retrieved bank
-    # documents to a third party is a data-exposure decision that needs a named
-    # provider and a documented position. See docs/answers.md.
-    answer_provider: Literal["disabled", "extractive", "mock"] = "disabled"
+    # `bedrock` (Request T) sends the question and the retrieved passages to
+    # AWS Bedrock. That is a data-exposure decision, so it is opt-in, off by
+    # default, and documented in docs/provider-decisions.md. It cannot
+    # fabricate its way past verification: like every provider it returns
+    # drafts, and grounding still rejects any figure absent from a cited chunk.
+    answer_provider: Literal["disabled", "extractive", "mock", "bedrock"] = "disabled"
     # Bound on one request's question. Also bounds what reaches a provider.
     answer_max_question_chars: Annotated[int, Field(ge=1, le=4096)] = 512
     # Evidence passages handed to the provider. Bounds prompt size for a
@@ -282,11 +374,119 @@ class Settings(BaseSettings):
     # would reproduce the same failure at twice the cost.
     answer_max_retries: Annotated[int, Field(ge=0, le=5)] = 0
 
+    # Provider used when the configured one is unavailable. EMPTY BY DEFAULT,
+    # and that default is load-bearing: silently answering from a different
+    # provider than the operator selected produces output that looks right and
+    # came from something else. Only `extractive` or `disabled` may be named —
+    # a fallback must be incapable of ungrounded generation, so one hosted
+    # model can never stand in for another.
+    answer_fallback_provider: Literal["", "extractive", "disabled"] = ""
+
+    # ------------------------------------------------------------------ #
+    # Request T — AWS Bedrock answer provider
+    # ------------------------------------------------------------------ #
+    #
+    # Credentials are NOT here, by design. boto3 resolves them from its own
+    # chain (environment, SSO profile, container or instance role), so
+    # short-lived credentials work unchanged and no key is ever read into
+    # Settings, serialised into a log line, or echoed by an error path.
+
+    # Region hosting the Bedrock endpoint. Empty means "let boto3 decide from
+    # AWS_REGION / the active profile" rather than a guessed default.
+    bedrock_region: str = ""
+
+    # The model to invoke. DELIBERATELY EMPTY: there is no correct default.
+    # Model availability differs per account, per region and per agreement, so
+    # a built-in id would either fail at runtime or silently invoke a model the
+    # operator never authorised. Empty means unconfigured, which makes
+    # `is_ready()` false and every call raise rather than guess.
+    bedrock_model_id: str = ""
+
+    # Ceiling on generated tokens. Bounds cost and response size; the answer is
+    # a handful of sentences with citations, not an essay.
+    bedrock_max_tokens: Annotated[int, Field(ge=64, le=8192)] = 1024
+
+    # 0.0 for determinism. A banking answer should not vary between identical
+    # questions over identical evidence, and sampling buys nothing when the
+    # job is to restate retrieved text accurately.
+    bedrock_temperature: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0
+
+    # Per-call HTTP timeouts handed to botocore, kept at or under
+    # `answer_timeout_seconds` so the SDK gives up before the service-level
+    # wait_for cancels it — a cancelled coroutine leaves the socket to the
+    # pool's discretion, while a botocore timeout closes it deterministically.
+    bedrock_connect_timeout_seconds: Annotated[float, Field(gt=0.0, le=60.0)] = 5.0
+    bedrock_read_timeout_seconds: Annotated[float, Field(gt=0.0, le=120.0)] = 25.0
+
+    # Attempts botocore makes for throttling and transient faults, using its
+    # adaptive mode (token-bucket client-side rate limiting). This is separate
+    # from `answer_max_retries`, which re-runs the whole draft call.
+    bedrock_max_attempts: Annotated[int, Field(ge=1, le=10)] = 3
+
+    # ------------------------------------------------------------------ #
+    # Request U — voice input for the chat composer
+    # ------------------------------------------------------------------ #
+    #
+    # Separate from the `asr_*` settings above, which govern transcription of
+    # uploaded *documents* in a background worker. A spoken question is a
+    # different job with different limits: it runs inside an HTTP request, it
+    # is seconds rather than hours long, and it must fail fast rather than
+    # queue. Sharing `asr_max_duration_seconds` (3600 by default) would let a
+    # one-hour upload occupy a request worker.
+    #
+    # The ASR *provider* is shared: there is exactly one transcription seam
+    # and one approval rule, so voice cannot reach a provider that document
+    # ingestion is not also allowed to use.
+
+    # Whether the voice endpoint is mounted at all. On by default, but it
+    # still refuses when the configured ASR provider is unavailable — being
+    # enabled is not the same as being able to run.
+    voice_input_enabled: bool = True
+
+    # Ceiling on an uploaded voice clip. A spoken banking question is a few
+    # seconds of Opus; 8 MB is generous for that and small enough that a
+    # malicious upload cannot exhaust a request worker's memory.
+    voice_max_bytes: Annotated[int, Field(ge=1024, le=52_428_800)] = 8_388_608
+
+    # Ceiling on clip duration, checked after probing the container and before
+    # any decoding. Long enough for a rambling question, short enough that the
+    # synchronous transcription stays inside a reasonable request timeout.
+    voice_max_duration_seconds: Annotated[float, Field(gt=0.0, le=600.0)] = 90.0
+
+    # Wall-clock ceiling for one voice transcription. Distinct from
+    # `asr_timeout_seconds` (1800 by default), which is sized for batch work.
+    voice_timeout_seconds: Annotated[float, Field(gt=0.0, le=300.0)] = 60.0
+
+    # ------------------------------------------------------------------ #
+    # Request T — multi-turn conversation context
+    # ------------------------------------------------------------------ #
+
+    # Earlier turns loaded when answering inside a conversation. Bounds both
+    # the database read and what can reach a hosted model. 0 disables
+    # multi-turn context entirely.
+    conversation_history_turns: Annotated[int, Field(ge=0, le=50)] = 8
+
+    # Character ceiling on the assembled history. Applied after turn
+    # selection, oldest dropped first, so a single enormous turn cannot
+    # dominate the context window.
+    conversation_history_max_chars: Annotated[int, Field(ge=0, le=20000)] = 4000
+
+    # ------------------------------------------------------------------ #
+    # Request O — assistant workflow orchestration
+    # ------------------------------------------------------------------ #
+
+    # Wall-clock ceiling for one whole workflow run, covering retrieval,
+    # generation and verification together. Necessarily larger than
+    # `answer_timeout_seconds`, which bounds only the generation call inside
+    # it; a value at or below that one would cut the workflow off before the
+    # step it contains could finish.
+    assistant_timeout_seconds: Annotated[float, Field(gt=0.0, le=180.0)] = 45.0
+
     # ------------------------------------------------------------------ #
     # Validators
     # ------------------------------------------------------------------ #
 
-    @field_validator("cors_origins", "admin_subjects", mode="before")
+    @field_validator("cors_origins", "admin_subjects", "crawl_sitemap_roots", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         """Accept a comma-separated string from the environment."""
@@ -334,6 +534,35 @@ class Settings(BaseSettings):
                 f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
                 f"chunk_size ({self.chunk_size}); equal or larger values make "
                 "chunking non-terminating"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_bedrock(self) -> Settings:
+        """Refuse a Bedrock configuration that could only fail or guess.
+
+        Selecting the provider without naming a model is the error worth
+        catching at startup rather than on the first question: there is no
+        default model id to fall back to, because availability is per-account
+        and per-region, and inventing one would invoke something the operator
+        never authorised.
+
+        The fallback is constrained here too. It must differ from the primary
+        provider — falling back to the thing that just failed is not a
+        fallback — and `_validate_production_safety` separately refuses the
+        combination that would matter most.
+        """
+        if self.answer_provider == "bedrock" and not self.bedrock_model_id.strip():
+            raise ValueError(
+                "answer_provider='bedrock' requires bedrock_model_id. There is "
+                "no default: Bedrock model availability depends on the account, "
+                "the region and the model-access agreement, so the identifier "
+                "must come from the authorised environment."
+            )
+        if self.answer_fallback_provider and self.answer_fallback_provider == self.answer_provider:
+            raise ValueError(
+                f"answer_fallback_provider={self.answer_fallback_provider!r} is the "
+                "same as answer_provider; a provider cannot be its own fallback"
             )
         return self
 
@@ -386,6 +615,44 @@ class Settings(BaseSettings):
                 "answer_provider='mock' is a test fixture that can be "
                 "scripted to fabricate banking figures; it must never be "
                 "enabled in production"
+            )
+        if self.widget_session_secret and not self.widget_require_origin:
+            problems.append(
+                "widget_require_origin=false is forbidden in production while "
+                "the widget boundary is enabled; it removes the only check "
+                "that ties a session to a registered customer domain"
+            )
+        if self.widget_session_secret and not self.rate_limit_enabled:
+            problems.append(
+                "rate_limit_enabled=false is forbidden in production while the "
+                "widget boundary is enabled; the widget is anonymous and "
+                "internet-facing, and nothing else bounds request volume"
+            )
+        if self.widget_session_secret and len(self.widget_session_secret) < 32:
+            problems.append(
+                "widget_session_secret must be at least 32 characters in "
+                "production; it signs anonymous session tokens"
+            )
+
+        # LangGraph pulls in `langsmith`, LangChain's HOSTED tracing client.
+        # With tracing on, run data — which here includes retrieved AU Bank
+        # document text — is posted to an external endpoint. AUra forces the
+        # flags off at import, but an operator who set one meant something by
+        # it and should be told, not quietly overruled in production.
+        # Both the live environment AND what was already forced off, because
+        # the graph module may have run first and cleaned the environment.
+        from app.services.assistant.telemetry import (
+            overridden_tracing_vars,
+            tracing_env_enabled,
+        )
+
+        enabled_tracing = tuple(dict.fromkeys((*tracing_env_enabled(), *overridden_tracing_vars())))
+        if enabled_tracing:
+            problems.append(
+                "LangSmith tracing is enabled via "
+                + ", ".join(enabled_tracing)
+                + "; this would send retrieved document text to an external "
+                "service and is forbidden in production"
             )
 
         if problems:
@@ -446,6 +713,18 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.env is Environment.production
+
+    @property
+    def widget_enabled(self) -> bool:
+        """True when the public widget boundary can issue sessions.
+
+        Keyed on the signing secret alone, so the boundary is off unless
+        somebody deliberately configured a key. Every widget route checks this
+        and returns 404 — not 503 — when it is false: an unconfigured
+        deployment should look like it has no widget feature at all rather than
+        advertise a disabled one.
+        """
+        return bool(self.widget_session_secret)
 
     @property
     def effective_broker_url(self) -> str:

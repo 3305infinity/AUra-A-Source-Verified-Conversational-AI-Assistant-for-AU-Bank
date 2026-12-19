@@ -1,0 +1,45 @@
+# Build context exclusions.
+#
+# Without this the context is several gigabytes: `.venv` alone carries torch
+# twice over, and the build would upload it only to ignore it. The context
+# should contain the source the image needs and nothing else.
+
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node, built assets and test output. The API image serves none of these; the
+# frontend is built on a workstation and shipped separately by release.sh.
+**/node_modules/
+apps/web/dist/
+packages/widget/dist/
+packages/widget/test-results/
+packages/widget/playwright-report/
+
+# Local state and anything secret. `.env` is gitignored and must never reach
+# an image layer, where it would survive every later deletion.
+.env
+.env.*
+!.env.example
+.tmp-demo/
+storage/
+models/
+*.log
+
+# The read-only reference baseline. Never modified, never shipped.
+Cook_GPT-main/
+
+# Version control and editor state.
+.git/
+.github/
+.vscode/
+.idea/
+
+# Evaluation artefacts and documentation. Useful to people, not to the image.
+evaluation/results/
+docs/
+*.md
+!README.md

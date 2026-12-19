@@ -21,8 +21,17 @@ executes under the `owner_id` recorded on its own row.
 
 from __future__ import annotations
 
+import uuid
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.config import Settings
 from app.core.logging import get_logger
+from app.db.models import ApprovalStatus, RefreshTrigger, Source
 from app.db.session import session_scope
 from app.repositories.jobs import IngestionJobRepository
 from app.repositories.sources import SourceRepository
@@ -101,6 +110,135 @@ async def enqueue_due_sources(settings: Settings, *, limit: int = _BATCH_LIMIT) 
     return enqueued
 
 
+async def run_corpus_refresh(
+    settings: Settings,
+    *,
+    owner_id: str,
+    trigger: str,
+    triggered_by: str | None,
+    url_ids: Sequence[str],
+) -> dict[str, Any]:
+    """Execute one batch refresh inside a worker.
+
+    Returns a JSON-serialisable summary rather than the report object, because
+    this is a Celery task's return value. A refresh that is refused because one
+    is already running reports that and is *not* an error — retrying would hit
+    the same lock.
+    """
+    from app.services.ingestion.refresh import ConcurrentRefreshError, RefreshService
+
+    owner = uuid.UUID(owner_id)
+    selected = [uuid.UUID(value) for value in url_ids]
+
+    async with session_scope() as session:
+        service = RefreshService(session=session, settings=settings)
+        try:
+            report = await service.run(
+                owner_id=owner,
+                trigger=RefreshTrigger(trigger),
+                triggered_by=triggered_by,
+                only_url_ids=selected or None,
+                max_urls=settings.crawl_refresh_max_urls,
+            )
+        except ConcurrentRefreshError:
+            logger.info("refresh_already_running", owner_id=owner_id)
+            return {"status": "already_running"}
+
+    return {
+        "status": report.status.value,
+        "run_id": str(report.run_id),
+        "discovered": report.urls_discovered,
+        "eligible": report.urls_eligible,
+        "crawled": report.urls_crawled,
+        "changed": report.urls_changed,
+        "unchanged": report.urls_unchanged,
+        "failed": report.urls_failed,
+        "indexed": report.documents_indexed,
+        "pdfs_discovered": report.pdfs_discovered,
+        "pdfs_indexed": report.pdfs_indexed,
+        "embeddings_created": report.embeddings_created,
+    }
+
+
+async def schedule_due_refreshes(settings: Settings) -> int:
+    """Start a refresh for every tenant whose corpus is past its interval.
+
+    Cross-tenant by necessity — a scheduler has no authenticated user — and
+    deliberately conservative: it dispatches, and the worker opens the run. A
+    tenant already running a refresh is skipped without starting a second.
+
+    "Due" is computed from the last run that *succeeded*, so a night of failed
+    runs does not mark the corpus as fresh, and does not stop the next attempt
+    either.
+    """
+    from app.repositories.inventory import RefreshRunRepository
+    from app.services.ingestion.jobs.refresh_dispatch import dispatch_refresh
+
+    interval = timedelta(hours=settings.crawl_default_frequency_hours)
+    now = datetime.now(UTC)
+    started = 0
+
+    async with session_scope() as session:
+        runs = RefreshRunRepository(session)
+        owners = await _owners_with_crawlable_sources(session)
+
+        for owner_id in owners:
+            if await runs.active_run(owner_id) is not None:
+                # Still working. Starting a second would be refused by the
+                # database anyway; not dispatching avoids the noise.
+                continue
+
+            last = await runs.last_successful(owner_id)
+            if (
+                last is not None
+                and last.finished_at is not None
+                and now - last.finished_at < interval
+            ):
+                continue
+
+            outcome = await dispatch_refresh(
+                settings,
+                owner_id=owner_id,
+                trigger=RefreshTrigger.SCHEDULED.value,
+                triggered_by=None,
+            )
+            if outcome.dispatched:
+                started += 1
+            else:
+                logger.warning("scheduled_refresh_not_dispatched", reason=outcome.reason)
+
+    return started
+
+
+async def reap_stalled_refreshes(settings: Settings) -> int:
+    """Mark runs whose worker stopped heartbeating as INTERRUPTED."""
+    from app.repositories.inventory import RefreshRunRepository
+
+    cutoff = timedelta(minutes=settings.crawl_run_stale_after_minutes)
+    async with session_scope() as session:
+        reaped = await RefreshRunRepository(session).reap_stalled(older_than=cutoff)
+        await session.commit()
+    return reaped
+
+
+async def _owners_with_crawlable_sources(session: AsyncSession) -> list[uuid.UUID]:
+    """Tenants that have at least one approved, crawl-enabled source.
+
+    Scanning owners rather than a configured list means a new tenant is picked
+    up automatically, and a tenant with nothing to crawl is never scheduled.
+    """
+    result = await session.execute(
+        select(Source.owner_id)
+        .where(
+            Source.approval_status == ApprovalStatus.APPROVED,
+            Source.is_active.is_(True),
+            Source.crawl_enabled.is_(True),
+        )
+        .group_by(Source.owner_id)
+    )
+    return list(result.scalars().all())
+
+
 def beat_schedule(settings: Settings) -> dict[str, dict[str, object]]:
     """Celery beat entries.
 
@@ -111,7 +249,9 @@ def beat_schedule(settings: Settings) -> dict[str, dict[str, object]]:
     """
     from app.services.ingestion.jobs.tasks import (
         TASK_DISPATCH_DUE_RETRIES,
+        TASK_REAP_STALLED_REFRESHES,
         TASK_SCAN_DUE_SOURCES,
+        TASK_SCHEDULE_DUE_REFRESH,
     )
 
     return {
@@ -123,6 +263,23 @@ def beat_schedule(settings: Settings) -> dict[str, dict[str, object]]:
         "scan-due-sources": {
             "task": TASK_SCAN_DUE_SOURCES,
             "schedule": 900.0,
+            "options": {"queue": settings.celery_task_queue},
+        },
+        # The 24-hour corpus guarantee. Like the source scan, this ticks often
+        # and *checks* whether a refresh is due; the interval itself is
+        # `crawl_default_frequency_hours`, so a frequent tick does not increase
+        # crawl volume. Checking beats firing-on-schedule because a worker that
+        # was down at the appointed minute still catches up on its next tick.
+        "schedule-due-refresh": {
+            "task": TASK_SCHEDULE_DUE_REFRESH,
+            "schedule": 900.0,
+            "options": {"queue": settings.celery_task_queue},
+        },
+        # Without this, a worker killed mid-refresh leaves a RUNNING row
+        # holding the lock and every later refresh is refused forever.
+        "reap-stalled-refreshes": {
+            "task": TASK_REAP_STALLED_REFRESHES,
+            "schedule": 300.0,
             "options": {"queue": settings.celery_task_queue},
         },
     }

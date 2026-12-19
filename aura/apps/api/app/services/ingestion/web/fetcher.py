@@ -28,10 +28,12 @@ the content as data — never as instructions.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Protocol
 
 import httpx
 
@@ -43,6 +45,7 @@ from app.services.ingestion.web.robots import RobotsCache
 from app.services.ingestion.web.urls import (
     InvalidURLError,
     canonicalize_url,
+    is_blocked_address,
     is_private_host,
 )
 
@@ -103,6 +106,23 @@ class FetchResult:
     @property
     def is_pdf(self) -> bool:
         return self.content_type == "application/pdf"
+
+
+class RateLimiter(Protocol):
+    """What `WebFetcher` needs from a pacing implementation.
+
+    Stated as a protocol so the Redis-backed limiter in `pacing.py` can be
+    substituted without that module and this one importing each other. The
+    in-process `DomainRateLimiter` below satisfies it.
+    """
+
+    async def acquire(self, domain: str) -> float:
+        """Wait until `domain` may be fetched; return the seconds waited."""
+        ...
+
+    def seconds_until_available(self, domain: str) -> float:
+        """Non-blocking estimate of the remaining wait."""
+        ...
 
 
 class DomainRateLimiter:
@@ -205,7 +225,7 @@ class WebFetcher:
         settings: Settings,
         *,
         allowlist: Allowlist | None = None,
-        rate_limiter: DomainRateLimiter | None = None,
+        rate_limiter: RateLimiter | None = None,
         robots: RobotsCache | None = None,
     ) -> None:
         self._settings = settings
@@ -330,11 +350,83 @@ class WebFetcher:
     async def _request(self, client: httpx.AsyncClient, url: str) -> httpx.Response:
         try:
             request = client.build_request("GET", url)
-            return await client.send(request, stream=True)
+            response = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             raise FetchFailedError(f"Request timed out: {type(exc).__name__}") from exc
         except httpx.HTTPError as exc:
             raise FetchFailedError(f"Request failed: {type(exc).__name__}") from exc
+
+        await self._verify_peer(response)
+        return response
+
+    async def _verify_peer(self, response: httpx.Response) -> None:
+        """Check the address we actually connected to, not the one we resolved.
+
+        `check_policy` resolves the hostname and rejects private addresses.
+        httpx then resolves it *again* when it opens the socket. Those are two
+        independent lookups, and an attacker who controls DNS for the hostname
+        can answer the first with a public address and the second with
+        127.0.0.1 or 169.254.169.254. That is DNS rebinding, and a pre-flight
+        check alone cannot see it — by construction it looks at a different
+        answer from the one the kernel used.
+
+        So the connected peer is validated here, before a single byte of the
+        body is read or a redirect is followed. The response is closed and the
+        fetch refused if it is not a public address.
+
+        **Residual, stated rather than glossed.** The request has already been
+        sent by the time this runs, so a rebinding attacker still gets one
+        credential-free GET to an internal address; what they do not get is
+        the response, or anything downstream parsing it. Closing that last gap
+        needs a resolver that hands the validated IP to the socket (connect by
+        address, carry the hostname in SNI and `Host`), which is a larger
+        change to a working crawler than the remaining risk justifies today.
+        It is recorded in docs/security-model.md as the next step.
+
+        The host allowlist runs before any of this, so reaching this check at
+        all already requires DNS control over an approved AU Bank domain.
+        """
+        stream = response.extensions.get("network_stream")
+        if stream is None:
+            # No socket to inspect. This is a mock or ASGI transport in a
+            # test, where there is no network and therefore nothing to rebind
+            # to. Not treated as a failure, because failing closed here would
+            # only break transports that cannot be attacked.
+            return
+
+        try:
+            peer = stream.get_extra_info("server_addr")
+        except Exception:  # transport-specific; the absence of a peer is not fatal
+            return
+
+        if not peer:
+            return
+
+        address = peer[0] if isinstance(peer, tuple | list) else peer
+        try:
+            parsed = ipaddress.ip_address(str(address).strip("[]"))
+        except ValueError:
+            return
+
+        if is_blocked_address(parsed):
+            await response.aclose()
+            logger.warning(
+                "crawl_peer_address_blocked",
+                # The address class, not the address: enough to diagnose,
+                # nothing an attacker learns from a log they can read.
+                address_kind="loopback"
+                if parsed.is_loopback
+                else "link_local"
+                if parsed.is_link_local
+                else "private"
+                if parsed.is_private
+                else "non_global",
+            )
+            raise FetchRefusedError(
+                "The host resolved to a non-public address at connection time. "
+                "Refusing to read the response.",
+                code="ssrf_blocked_peer",
+            )
 
     async def _read(
         self,

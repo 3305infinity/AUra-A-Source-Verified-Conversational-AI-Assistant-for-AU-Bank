@@ -3,11 +3,35 @@
 Backend foundation for AUra, a conversational banking-information assistant
 built for the AU Bank AI Discovery Challenge.
 
-**Phases 1 and 2 are complete.** That is the foundation (authentication, tenant
-isolation, PostgreSQL + pgvector) plus the knowledge ingestion and indexing
+**Phases 1 and 2 are complete**, and so are hybrid retrieval, grounded answer
+generation and workflow orchestration. That is the foundation (authentication,
+tenant isolation, PostgreSQL + pgvector), the knowledge ingestion and indexing
 engine (PDF, web crawling, audio/video transcription, chunking, embeddings,
-versioning, background jobs). There is no chat, no retrieval endpoint, no
-LangGraph and no frontend here. Those are Phase 3.
+versioning, background jobs), hybrid retrieval over that index (`POST
+/api/v1/retrieval/search`), a grounded answer endpoint (`POST
+/api/v1/answers`) that verifies every claim against its cited evidence, and a
+LangGraph-orchestrated assistant endpoint (`POST /api/v1/assistant/query`)
+that routes a question to one of nine banking workflows. Conversations are now
+**persistent**: `/api/v1/conversations` stores each thread against the signed-in
+account, with the full structured answer — citations, calculator figures,
+abstentions and all — so a reopened thread renders what the user actually saw.
+
+A React frontend lives in [apps/web/](apps/web/) and runs against this API end
+to end; its README covers starting all four processes and setting up Clerk.
+
+**Follow-up questions work.** A thread is now a context window as well as a
+record: "what about its fees?" is rewritten into a standalone question using
+earlier turns, then answered through the ordinary pipeline with freshly
+retrieved evidence. Referents come from earlier *user* turns only, so a wrong
+answer in one turn cannot steer retrieval in the next.
+
+An **AWS Bedrock provider** exists but **has never made a real call** — this
+environment has no AWS credentials and no model identifier was supplied, and
+no model id is guessed at anywhere in the codebase. The shipped answer
+providers are `disabled` (default), `extractive` (quotes evidence verbatim),
+`bedrock` (opt-in, unconfigured) and `mock` (test-only). The workflow layer
+adds no model of its own: routing is keyword matching and the calculators are
+`Decimal` arithmetic. See "Not implemented" below for the full list.
 
 This is a greenfield project. It does not share code, configuration,
 dependencies or credentials with the `Cook_GPT-main/` prototype; that repository
@@ -37,6 +61,14 @@ docker compose up -d               # Postgres on host port 5433
 
 Port 5433 is deliberate — it avoids colliding with a Postgres already running
 on the default 5432.
+
+`pip install -e ".[dev]"` brings in **`langgraph==1.3.4`**, which the assistant
+endpoint uses as a typed state machine. No extra download, service or account
+is needed: LangGraph runs entirely in-process. It does pull `langsmith`, a
+*hosted* tracing client — AUra forces that off at import and **refuses to start
+in production** if any `LANGSMITH_*` / `LANGCHAIN_*` tracing variable was set,
+so no configuration is required to keep document text on the host. See
+[docs/workflows.md](docs/workflows.md#langsmith).
 
 ### Migrations
 
@@ -119,8 +151,32 @@ python scripts/download_model.py --whisper --whisper-model small
 | `GET` | `/api/v1/admin/sources` | **Admin.** Cross-tenant review queue |
 | `POST` | `/api/v1/admin/sources/{id}/approval` | **Admin.** Approve or reject |
 | `POST` | `/api/v1/admin/sources/{id}/import` | **Admin.** Import an officially supplied file as a source version |
+| `GET` | `/api/v1/admin/crawl/overview` | **Admin.** Corpus and crawl status; every figure a live query |
+| `GET` | `/api/v1/admin/crawl/inventory` | **Admin.** The URL inventory, paginated and filterable |
+| `GET` | `/api/v1/admin/crawl/inventory/{id}` | **Admin.** One URL's crawl status and reasons |
+| `GET` | `/api/v1/admin/crawl/runs` | **Admin.** Crawl-run history with observed counts |
+| `GET` | `/api/v1/admin/crawl/runs/{id}` | **Admin.** One run in detail |
+| `GET` | `/api/v1/admin/crawl/changes` | **Admin.** Detected content changes |
+| `POST` | `/api/v1/admin/crawl/refresh` | **Admin.** Trigger a full or selected refresh |
+| `POST` | `/api/v1/admin/crawl/retry` | **Admin.** Reset failure counters |
 | `POST` | `/api/v1/retrieval/search` | Hybrid search; citation-ready evidence and abstention metadata |
 | `POST` | `/api/v1/answers` | Grounded answer with claim-level citations, conflicts and abstention |
+| `POST` | `/api/v1/assistant/query` | Routes a question to one of nine banking workflows; grounded answer, comparison table, EMI/FD calculation, handoff or refusal |
+| `POST` | `/api/v1/conversations` | Open a thread |
+| `GET` | `/api/v1/conversations` | List threads, live or archived |
+| `GET` | `/api/v1/conversations/{id}` | A thread and its stored turns |
+| `PATCH` | `/api/v1/conversations/{id}` | Rename, archive or restore |
+| `DELETE` | `/api/v1/conversations/{id}` | Permanent deletion, cascading to every message |
+| `POST` | `/api/v1/conversations/{id}/messages` | Ask inside a thread; runs the workflow and stores both turns in one transaction |
+| `PUT` | `/api/v1/messages/{id}/feedback` | Mark an answer helpful or not; one record per answer, correctable and withdrawable |
+| `GET` | `/api/v1/messages/{id}/feedback` | Feedback already given on an answer |
+| `DELETE` | `/api/v1/messages/{id}/feedback` | Withdraw feedback; it stops counting everywhere |
+| `GET` | `/api/v1/feedback/summary` | This tenant's feedback totals |
+| `GET` | `/api/v1/admin/feedback/summary` | **Admin.** Feedback totals across tenants; counts only |
+| `GET` | `/api/v1/analytics/answers` | Aggregates over this tenant's stored answers |
+| `GET` | `/api/v1/admin/analytics/answers` | **Admin.** The same across tenants; counts and percentiles only |
+| `GET` | `/api/v1/voice/capability` | Whether the microphone can work here, and within what limits |
+| `POST` | `/api/v1/voice/transcribe` | One clip in, an editable draft out. Stores nothing; never auto-submits |
 
 A resource belonging to another tenant returns `404`, never `403` — existence
 must not leak.
@@ -157,6 +213,7 @@ Executed against the actual model, not a stub.
 | Capability | Evidence |
 |---|---|
 | Local Whisper transcription | CPU, `tiny`, English, across WAV/MP3/M4A/FLAC/OGG and MP4/MOV/MKV/WebM. `tests/integration/test_whisper_real.py` |
+| Voice input end to end | A real recording through the real model to an editable draft: `detected_language=en`, `duration_seconds=8.626`, `provider=local_whisper`, `model=tiny`. `tests/integration/test_voice_input.py -m "asr_local and ffmpeg"` |
 | BGE-M3 embeddings | Pinned revision verified on load, 1024-dim, L2 norm 1.000000, cross-lingual retrieval through pgvector. `tests/integration/test_bge_m3_real.py` |
 | Timestamps surviving chunking | `tests/integration/test_media_pipeline.py` |
 | Hybrid retrieval, semantic cases | Paraphrase recall, and an English query reaching a Hindi passage with `keyword_rank is None` — proving the recall came entirely from the dense half. `tests/integration/test_retrieval_hybrid.py -m real_embeddings` |
@@ -188,6 +245,28 @@ model quality.
   injection sanitisation. Every claim is checked against its cited evidence
   before it is returned, whatever the provider proposed.
   See [docs/answers.md](docs/answers.md).
+- Workflow orchestration: a LangGraph `StateGraph` of eleven nodes routing to
+  nine banking workflows — FAQ, product discovery, comparison, EMI, FD,
+  eligibility and documents, official page lookup, account handoff and
+  out-of-scope refusal. The graph is acyclic, so it cannot loop; only one node
+  performs retrieval; routing is deterministic keyword matching with no model.
+  See [docs/workflows.md](docs/workflows.md).
+- EMI and FD calculation: exact `Decimal` arithmetic, never a model, with the
+  rate a required input that is never looked up or defaulted. EMI figures are
+  cross-checked against published values. Assumptions (reducing balance,
+  fixed rate, charges excluded; for FD, gross of TDS) are returned with every
+  result. See [docs/workflows.md](docs/workflows.md#calculations).
+- Hindi and Hinglish understanding: language detection, lexicon normalisation
+  that **appends** canonical English terms rather than translating, intent
+  routing in all three registers, and reference resolution that survives a
+  language change mid-conversation. Refusals, abstentions and limitations are
+  delivered in the question's language from a hand-written table; quoted
+  claims keep the source's own wording and figures.
+  See [docs/multilingual.md](docs/multilingual.md).
+- Voice input: microphone in the composer, recording and transcription states,
+  permission handling, magic-byte format validation, size and duration limits,
+  and a transcript that lands in the textarea for review. **Nothing is ever
+  auto-submitted and no audio leaves the host.**
 
 ### Implemented but unverified
 
@@ -197,13 +276,44 @@ model quality.
 
 ### Not implemented
 
-- **A hosted LLM provider** — the answer layer's provider abstraction is
-  complete and `extractive` (quotes evidence verbatim) is the working
-  configuration, but no vendor is wired in. Sending bank documents to a third
-  party is a data-exposure decision nobody has authorised; adding one is
-  implementing a single class. See [docs/answers.md](docs/answers.md).
-- **Conversational chat / LangGraph / frontend** — `POST /api/v1/answers` is
-  single-turn, with no session history.
+- **A verified hosted LLM call** — the `bedrock` provider is implemented and
+  tested against a scripted AWS SDK stand-in, but **no real Bedrock call has
+  ever been made**. This environment has no AWS credentials, no `~/.aws`, no
+  AWS CLI and no supplied model identifier, and `bedrock_model_id` has no
+  default because model availability is per-account and per-region. Nothing
+  here is evidence about real model output. See
+  [docs/answers.md](docs/answers.md).
+- **Translation** — and deliberately so. There is no translation provider and
+  no plan for one: the normaliser *appends* canonical English banking terms to
+  a Hindi or Hinglish question so retrieval can cross the script boundary, and
+  the user's own words are never replaced. A consequence is that, with the
+  extractive provider, a Hindi question over an English corpus comes back as
+  English claims — the answer carries an explicit limitation in Hindi saying
+  so rather than shipping English text under a Hindi label. See
+  [docs/multilingual.md](docs/multilingual.md).
+- **Measured speech accuracy** — voice input is verified working end to end
+  against real recorded audio, but no transcription accuracy figure is
+  published, because that needs a labelled set of real Hindi and Hinglish
+  recordings that does not exist for this project. English on `tiny` is
+  verified working end to end; Hindi and Hinglish accuracy is **unmeasured**
+  and no figure is claimed for either. Not knowing is precisely why the
+  transcript is always shown for review and never submitted automatically.
+- **Conversation summarisation** — follow-up references resolve against recent
+  turns within a fixed budget, but a long thread is truncated, not summarised,
+  and resolution is a bounded substitution over a product vocabulary rather
+  than general coreference. A pronoun with no product in recent history is
+  reported as unresolved rather than guessed at.
+- **Entailment checking** — grounding verifies that every number and date in a
+  claim appears in a cited chunk. It does not verify that the prose faithfully
+  represents the evidence, so a paraphrasing provider can preserve every figure
+  and still misattribute one.
+- **A verified live Clerk sign-in** — the integration is wired through a
+  single token-provider seam and the development proxy path is tested end to
+  end, but no publishable key was available, so sign-in, sign-out and token
+  refresh across a real lapse have not been run against a Clerk instance. See
+  [docs/provider-decisions.md](docs/provider-decisions.md).
+- **Conversation retention policy** — threads are kept until their owner
+  deletes them. No expiry window, no purge job.
 - **Cross-encoder reranking against the real model** — implemented, default
   disabled, weights not present on this machine. Ordering, tie-breaking and
   failure paths are tested with a stub; relevance quality is not claimed.
@@ -213,15 +323,31 @@ model quality.
 - **Hosted ASR** — deliberately absent, not merely disabled.
 - **Section-level incremental updates** — change detection is whole-document;
   only chunk-level vector reuse exists.
+- **Localised framing text** — AUra's own workflow messages, refusals and
+  assumption notes are English only, whatever language the question was in.
+  Quoted claims keep the source's script. Localising this is a
+  translation-review task, not a code change, and is not faked.
+- **Workflow behaviour against real AU Bank content** — every workflow test
+  uses synthetic documents describing a fictional bank. Routing and
+  calculation correctness are tested; answer quality on AU Bank's own material
+  cannot be known until an authorised corpus exists.
 
 ### Blocked
 
-- **The AU Bank corpus** — 200 sources discovered and registered, 195
-  approved, **zero fetched**. AU Bank's edge protection answers this HTTP
-  client `403` (the same request from `curl` succeeds). Crawling is paused
-  and will not resume on its own; no bypass was attempted. The system now
-  waits on an officially supplied corpus, which it is built and tested to
-  accept. See [`docs/corpus.md`](docs/corpus.md) and
+- **The AU Bank corpus** — **zero pages fetched.** The full ingestion
+  pipeline is built, migrated and tested: a persistent URL inventory (3,403
+  discovered / 828 relevant / 2,575 excluded, each exclusion with a stored
+  reason), batch refresh runs with a database-enforced single-run lock, change
+  detection, a 24-hour scheduler, and an admin control plane and dashboard.
+  What it cannot do is read the site. AU Bank's edge returns `403`
+  ("Just a moment…", Cloudflare managed challenge) to every content URL, while
+  its own `robots.txt` returns `200` and *permits* those paths; the identical
+  request from `curl` with the same User-Agent succeeds. That is TLS client
+  fingerprinting, and passing it would be bot-detection evasion, so no bypass
+  was attempted. The system waits on crawler allowlisting or an officially
+  supplied corpus, both of which it is built and tested to accept. See
+  [`docs/crawl-operations.md`](docs/crawl-operations.md),
+  [`docs/corpus.md`](docs/corpus.md) and
   [`docs/access-request.md`](docs/access-request.md).
 - **Hindi transcription** — no Hindi text-to-speech voice is installed on this
   machine (only `Microsoft David` and `Microsoft Zira`, both `en-US`), so no
@@ -232,19 +358,61 @@ model quality.
 ## Current test state
 
 ```
-pytest -m "not redis"          784 passed, 2 skipped, 6 deselected
-pytest -m redis                  6 passed, 786 deselected
-ruff check apps/api/app tests scripts    All checks passed!
-ruff format --check                      152 files already formatted
-mypy apps/api/app                        Success: no issues found in 99 source files
-alembic check                            No new upgrade operations detected.
+pytest -q -m "not redis" -p no:randomly  1460 passed, 2 skipped, 6 deselected
+pytest -q -m redis -p no:randomly           6 passed, 1462 deselected
+ruff check .                             All checks passed!
+ruff format --check .                    243 files already formatted
+mypy apps/api/app                        Success: no issues found in 154 source files
+alembic check (AURA_MIGRATION_TARGET=test)  No new upgrade operations detected.
+pip check                                No broken requirements found.
+npm test (apps/web)                      161 passed, 10 files
+npm run lint / tsc -b --force / build    clean / clean / built
 ```
 
+1468 backend tests are collected in total. The **6 deselected** above are the
+`redis`-marked tests, which `-m "not redis"` excludes — nothing else is
+deselected, because `addopts` carries no marker filter.
+
 Both skips name their own reason and are guards for the *absence* of an
-optional extra, so installing the extra makes them unreachable. Tests marked
-`real_embeddings`, `asr_local` and `ffmpeg` are deselected from a default run
-and must be asked for explicitly — a plain `pytest` never silently depends on a
-multi-gigabyte model.
+optional extra, so installing the extra makes them unreachable.
+
+**Model-gated tests are skipped, not deselected.** The 129 tests marked
+`real_embeddings`, `asr_local` or `ffmpeg` are collected by a plain `pytest`
+and run whenever their dependency is present — on this machine the BGE-M3 and
+faster-whisper weights are cached, so they execute as part of the 1460. When a
+dependency is absent they **skip with a message naming the remedy**: the
+fixture checks the local Hugging Face cache and never downloads, and never
+silently falls back to the fake embedding provider, which would report hash
+similarity as retrieval quality.
+
+Measured separately: `pytest -m "real_embeddings or asr_local or ffmpeg"` →
+**129 passed**.
+
+### Evaluation scripts
+
+These are not tests and do not run under pytest. They write real rows and are
+run by hand.
+
+```
+python scripts/evaluate.py               the versioned dataset: answers, retrieval,
+                                         citations and multilingual behaviour, reported
+                                         per provenance and never averaged across them
+python scripts/evaluate_retrieval.py     synthetic retrieval metrics
+python scripts/evaluate_answers.py       grounding, conflicts, abstention
+python scripts/evaluate_multilingual.py  Hindi / Hinglish / English, voice excluded
+python scripts/evaluate_security.py      prompt injection and adversarial controls
+```
+
+`scripts/evaluate.py` is the one to start from. It runs
+`evaluation/datasets/v1/` — 61 examples, 48 synthetic, 13 hand-authored and
+**0 AU Bank**, because no authorised corpus has been ingested. The AU Bank
+group prints `NOT RUN` rather than being omitted. There is no overall score in
+the report, by design. See [docs/evaluation.md](docs/evaluation.md).
+
+Every one of them prints a banner saying its figures describe invented
+documents about a bank that does not exist. See
+[docs/multilingual.md](docs/multilingual.md) §7 for which of those numbers
+transfer to real use and which do not.
 
 ---
 
@@ -253,13 +421,23 @@ multi-gigabyte model.
 | Document | Contents |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | Components, schema, data flow, what is verified |
-| [docs/security-model.md](docs/security-model.md) | Auth, tenancy, uploads, logging, limitations |
+| [docs/security-model.md](docs/security-model.md) | Auth, tenancy, uploads, logging, adversarial defence, security-relevant configuration, limitations |
+| [docs/threat-model.md](docs/threat-model.md) | 24 threats: asset, attacker capability, attack path, control, gap, severity, remediation |
+| [docs/adversarial-evaluation.md](docs/adversarial-evaluation.md) | Attack results by evidence tier, the nine defects found and fixed, known bypasses, monitoring |
 | [docs/api-contract.md](docs/api-contract.md) | Endpoints, schemas, error codes |
 | [docs/ingestion-contract.md](docs/ingestion-contract.md) | Extraction, chunking, status semantics |
 | [docs/provider-decisions.md](docs/provider-decisions.md) | Why each provider was chosen, deferred or refused, and what has actually been run |
 | [docs/media-ingestion.md](docs/media-ingestion.md) | FFmpeg and Whisper setup, formats, limits, worker startup |
 | [docs/retrieval.md](docs/retrieval.md) | Hybrid pipeline, RRF, reranking, citations, abstention, synthetic evaluation |
 | [docs/answers.md](docs/answers.md) | Grounded generation, claim verification, conflicts, injection handling, provider decision |
+| [docs/workflows.md](docs/workflows.md) | The LangGraph graph, the nine banking workflows, routing order, calculation assumptions, the LangSmith decision |
+| [docs/evaluation.md](docs/evaluation.md) | The versioned dataset, provenance rules, methodology, confidence intervals, known failures and the defects evaluation found |
+| [docs/analytics.md](docs/analytics.md) | Metric definitions, latency and cost measurement, feedback workflow, tenancy and query cost |
+| [docs/multilingual.md](docs/multilingual.md) | Hindi and Hinglish: detection, normalisation (not translation), answering, multi-turn across languages, voice input, measured quality, limitations |
+| [docs/widget-integration.md](docs/widget-integration.md) | Embedding the assistant on another site: script tag, npm, configuration reference, isolation, accessibility, CSP, CORS, CDN, local demo, troubleshooting |
+| [docs/widget-security.md](docs/widget-security.md) | The public widget boundary: session model, tenant isolation, rate limiting, origin handling, enumeration, and the risks that remain open |
+| [docs/api-versioning.md](docs/api-versioning.md) | What `/api/v1` guarantees, what counts as a breaking change, how one would arrive, and what is pinned mechanically |
+| [docs/openapi/v1.json](docs/openapi/v1.json) | The generated OpenAPI document, checked against the implementation on every test run |
 
 ## Layout
 
@@ -271,13 +449,24 @@ aura/
 │   ├── dependencies/    auth, db, storage, config
 │   ├── repositories/    owner-scoped data access
 │   ├── schemas/         Pydantic request/response models
-│   ├── api/v1/routes/   health, sources, documents, admin
-│   └── services/        storage, upload validation, ingestion, embeddings
+│   ├── api/v1/routes/   health, sources, documents, admin, retrieval,
+│   │                    answers, assistant, conversations, feedback,
+│   │                    analytics, voice, widget, widget_admin
+│   └── services/        storage, upload validation, ingestion, embeddings,
+│                        retrieval, answers, assistant (graph, nodes,
+│                        calculators), conversations, widget
+├── apps/web/            the AUra web application (React)
+├── packages/widget/     the embeddable widget: npm package + script tag build
 ├── migrations/          Alembic
-├── tests/               unit, security, api, integration
+├── tests/               unit, security, api, integration, contract
+├── evaluation/          the versioned benchmark
 ├── docs/
 └── scripts/
 ```
+
+The widget is a separate package with its own build, its own tests and no
+runtime dependencies. A customer's page loads it and never loads `apps/web`.
+See [docs/widget-integration.md](docs/widget-integration.md).
 
 ## Security notes
 
@@ -286,8 +475,9 @@ points:
 
 - No endpoint anywhere accepts an owner identifier from a client. Schemas set
   `extra="forbid"`, so sending one is a `422`.
-- The test-only auth override is guarded three ways and the application
-  **refuses to start** if it is enabled while `AURA_ENV=production`.
+- The test-only auth override is guarded four ways, all of which must hold, and
+  the application **refuses to start** if it is enabled while
+  `AURA_ENV=production`.
 - JWTs, API keys, PAN, Aadhaar, card and account numbers, and document content
   are redacted from logs regardless of log level.
 - `.env` is gitignored. No real secret belongs in a tracked file.
@@ -297,5 +487,31 @@ points:
   directions.
 - Nothing is crawlable by default. An empty allowlist means no URL passes, and
   there is no wildcard and no implicit allowance for the bank's own domain.
-- No document text, audio or user content is sent to any external AI service.
-  Transcription and embedding both run on-device.
+- **Transcription and embedding run on-device**; no audio and no document ever
+  leaves the host for either. When Bedrock answer generation is configured, the
+  question and the retrieved passages *do* cross to AWS — that boundary is
+  documented in [docs/security-model.md](docs/security-model.md) §8c, and no
+  tenant id, conversation id or message history crosses it. Conversation
+  history is structurally incapable of reaching a provider: `draft()` takes no
+  history parameter, and follow-ups are resolved into a standalone question
+  before retrieval.
+- **PII is redacted before external transmission, not merely before logging.**
+  PAN, Aadhaar, IFSC, email, mobile, UPI VPA and JWTs are stripped from the
+  question before any provider call; only the kind labels are logged.
+- LangGraph's hosted tracing client (`langsmith`) would post retrieved document
+  text off-host, so it is force-disabled at import **and** a production start is
+  refused if any of its environment variables were set — a default is not a
+  control.
+- Workflow routing reads the question by pattern *before* any document is
+  fetched, so retrieved content cannot re-route a request or talk the router
+  out of an account-specific refusal.
+- Retrieved content is untrusted **structurally**, not just by filtering: the
+  system prompt is a separate Converse parameter, evidence sits in id-matched
+  delimited blocks, citations are validated against the actually-retrieved
+  chunk ids, and **the model has no tools** — it cannot act, transact or read a
+  database. Content, titles, section headings and source URLs are all
+  sanitised; Hindi and Hinglish injection patterns are covered.
+- **No Bedrock call has ever been made from this repository.** There are no AWS
+  credentials here, so every claim about how the model itself resists injection
+  is unverified and labelled as such in
+  [docs/adversarial-evaluation.md](docs/adversarial-evaluation.md).

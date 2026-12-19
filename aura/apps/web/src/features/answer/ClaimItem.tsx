@@ -1,0 +1,119 @@
+import { useId, useState } from 'react'
+import { ChevronDown, Quote } from 'lucide-react'
+
+import { cn } from '@/lib/cn'
+import type { Claim } from '@/lib/api/types'
+
+import { CitationCard } from './CitationCard'
+
+/**
+ * One claim with its own citations.
+ *
+ * The backend shapes the response this way specifically so citations can sit
+ * next to individual statements rather than in a bibliography at the bottom —
+ * so this is the unit the UI renders, not the answer paragraph.
+ *
+ * `verbatim` is surfaced because it changes what the text *is*. The shipped
+ * `extractive` provider quotes source documents word for word; a future
+ * paraphrasing provider would not, and a user deciding whether to rely on a
+ * fee figure should be able to tell the difference.
+ *
+ * A claim with zero citations renders with an explicit "no source attached"
+ * marker rather than silently looking like the cited ones. The backend should
+ * not emit one, and if it does the UI must not conceal it.
+ */
+export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: number }) {
+  const [open, setOpen] = useState(false)
+  const panelId = useId()
+  const count = claim.citations.length
+
+  return (
+    <li className="group">
+      <div className="flex items-start gap-2">
+        <span
+          className="mt-[0.4375rem] h-1.5 w-1.5 shrink-0 rounded-full bg-brand-300"
+          aria-hidden="true"
+        />
+
+        <div className="min-w-0 flex-1">
+          {claim.aspect && (
+            <p className="mb-0.5 text-[0.6875rem] font-semibold uppercase tracking-wide text-brand-600">
+              {claim.aspect}
+            </p>
+          )}
+
+          <p className="text-[0.9375rem] leading-7 text-ink">
+            {claim.verbatim && (
+              <Quote
+                className="mr-1 inline h-3.5 w-3.5 -translate-y-0.5 text-ink-subtle"
+                aria-label="Quoted verbatim from the source"
+              />
+            )}
+            {claim.text}
+          </p>
+
+          {/* Numbers and dates the backend confirmed present in a cited chunk
+              before accepting the claim. Showing them makes the verification
+              visible instead of implied. */}
+          {claim.facts.length > 0 && (
+            <ul className="mt-1.5 flex flex-wrap gap-1.5">
+              {claim.facts.map((fact) => (
+                <li
+                  key={fact}
+                  className="rounded border border-verified/20 bg-verified-soft px-1.5 py-0.5 text-[0.6875rem] font-medium text-verified"
+                  title="Verified present in the cited source"
+                >
+                  {fact}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {count > 0 ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setOpen((value) => !value)}
+                aria-expanded={open}
+                aria-controls={panelId}
+                className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800"
+              >
+                <span className="inline-flex gap-0.5" aria-hidden="true">
+                  {claim.citations.map((citation, offset) => (
+                    <span
+                      key={citation.chunk_id}
+                      className="rounded bg-brand-50 px-1 text-[0.625rem] font-semibold text-brand-700"
+                    >
+                      {startIndex + offset}
+                    </span>
+                  ))}
+                </span>
+                {count === 1 ? '1 source' : `${count} sources`}
+                <ChevronDown
+                  className={cn('h-3 w-3 transition-transform', open && 'rotate-180')}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {open && (
+                <ul id={panelId} className="mt-2 space-y-2">
+                  {claim.citations.map((citation, offset) => (
+                    <CitationCard
+                      key={citation.chunk_id}
+                      citation={citation}
+                      index={startIndex + offset}
+                    />
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="mt-1.5 text-xs italic text-ink-subtle">
+              No source attached to this statement.
+            </p>
+          )}
+        </div>
+      </div>
+    </li>
+  )
+}

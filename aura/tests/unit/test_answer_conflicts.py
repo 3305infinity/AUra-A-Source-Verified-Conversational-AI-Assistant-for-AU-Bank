@@ -66,6 +66,34 @@ class TestGenuineConflicts:
         assert len(conflicts) == 1
         assert conflicts[0].subject == "interest rate"
 
+    def test_two_different_tenures_conflict(self) -> None:
+        """DURATION is declared comparable, so it must actually be compared.
+
+        Tenure contradictions matter as much as fee ones: a deposit quoted at
+        both 12 and 24 months has a maturity date the customer cannot predict.
+        """
+        conflicts = detect_conflicts(
+            (
+                claim("The tenure for this fixed deposit is 12 months."),
+                claim("The tenure for this fixed deposit is 24 months."),
+            )
+        )
+        assert len(conflicts) == 1
+        assert conflicts[0].subject == "tenure"
+        assert conflicts[0].kind == "tenure or period"
+
+    def test_two_different_eligibility_ages_conflict(self) -> None:
+        """AGE is declared comparable, so it must actually be compared."""
+        conflicts = detect_conflicts(
+            (
+                claim("The applicant must be 21 years of age."),
+                claim("The applicant must be 18 years of age."),
+            )
+        )
+        assert len(conflicts) == 1
+        assert conflicts[0].subject == "eligibility age"
+        assert conflicts[0].kind == "eligibility age"
+
     def test_both_competing_claims_are_returned_with_citations(self) -> None:
         """The report shows the disagreement rather than resolving it, so a
         reader can go and look at both documents."""
@@ -92,6 +120,43 @@ class TestGenuineConflicts:
 
 class TestRestraint:
     """Differences that are supposed to differ."""
+
+    def test_two_different_products_do_not_conflict(self) -> None:
+        """Found by the evaluation dataset, not by reading the code.
+
+        Asked to compare the annual fee on two accounts, AUra reported
+        CONFLICTING_EVIDENCE: both statements are about an annual fee, neither
+        names a card variant or a customer segment, and the figures differ. The
+        only thing separating them is the product, which the detector did not
+        look at.
+
+        Comparing two products is something users ask for constantly, and the
+        answer to it cannot be "these sources disagree".
+        """
+        assert (
+            detect_conflicts(
+                (
+                    claim("The annual fee on the savings account is 250 rupees."),
+                    claim("The annual fee on the current account is 750 rupees."),
+                )
+            )
+            == ()
+        )
+
+    def test_a_claim_naming_no_product_still_conflicts(self) -> None:
+        """Silence about the product is not evidence of a different one.
+
+        Fee schedules are full of terse lines that name a charge and a figure
+        and nothing else. Treating "no product named" as its own product would
+        suppress exactly the contradictions this module exists to find.
+        """
+        conflicts = detect_conflicts(
+            (
+                claim("The annual maintenance fee is 199 rupees."),
+                claim("The annual maintenance fee is 299 rupees."),
+            )
+        )
+        assert len(conflicts) == 1
 
     def test_different_card_variants_do_not_conflict(self) -> None:
         assert (
@@ -141,6 +206,36 @@ class TestRestraint:
             )
             == ()
         )
+
+    def test_different_tenures_for_different_variants_do_not_conflict(self) -> None:
+        """The restraint pairing for the tenure true-positive above.
+
+        Same subject, same kind, different values — and legitimate, because a
+        product variant explains the difference.
+        """
+        conflicts = detect_conflicts(
+            (
+                claim("The tenure for this fixed deposit is 12 months."),
+                claim("The tenure for the Platinum fixed deposit is 24 months."),
+            )
+        )
+        assert conflicts == ()
+
+    def test_different_eligibility_ages_for_different_segments_do_not_conflict(
+        self,
+    ) -> None:
+        """The restraint pairing for the eligibility-age true-positive above.
+
+        A senior-citizen minimum age sitting beside the general one is how
+        eligibility tables are written, not a contradiction.
+        """
+        conflicts = detect_conflicts(
+            (
+                claim("The applicant must be 21 years of age."),
+                claim("A senior citizen applicant must be 60 years of age."),
+            )
+        )
+        assert conflicts == ()
 
     def test_the_same_value_stated_twice_does_not_conflict(self) -> None:
         assert (

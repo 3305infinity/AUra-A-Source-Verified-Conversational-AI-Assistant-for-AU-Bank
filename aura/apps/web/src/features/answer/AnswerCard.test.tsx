@@ -1,0 +1,314 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it } from 'vitest'
+
+import {
+  makeAnswerResponse,
+  makeAnswer,
+  makeCitation,
+  makeClaim,
+  makeConflict,
+} from '@/test/factories'
+
+import { AnswerCard } from './AnswerCard'
+
+describe('AnswerCard', () => {
+  it('states the answer status explicitly, even on success', () => {
+    render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+    // The badge is always present. Absence of a badge must never be the signal
+    // that an answer is trustworthy.
+    expect(screen.getByText('Answered')).toBeInTheDocument()
+  })
+
+  it('renders claims rather than the concatenated answer text', () => {
+    render(
+      <AnswerCard
+        response={makeAnswerResponse({
+          answer: makeAnswer({
+            text: 'Summary sentence that should not be the headline.',
+            claims: [makeClaim({ text: 'The annual debit card fee is Rs. 199.' })],
+          }),
+        })}
+        requestedLanguage="en"
+      />,
+    )
+
+    expect(screen.getByText('The annual debit card fee is Rs. 199.')).toBeInTheDocument()
+    expect(
+      screen.queryByText('Summary sentence that should not be the headline.'),
+    ).not.toBeInTheDocument()
+  })
+
+  describe('citations', () => {
+    it('shows source metadata once expanded', async () => {
+      const user = userEvent.setup()
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [
+                makeClaim({
+                  citations: [
+                    makeCitation({
+                      document_title: 'Schedule of Charges 2026',
+                      source_url: 'https://bank.example.com/charges.pdf',
+                      section_title: '1. Savings Account',
+                      page_number: 1,
+                      effective_date: '2026-04-01',
+                      missing_fields: [],
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      await user.click(screen.getByRole('button', { name: /1 source/i }))
+
+      expect(screen.getByText('Schedule of Charges 2026')).toBeInTheDocument()
+      expect(screen.getByText('1. Savings Account')).toBeInTheDocument()
+      expect(screen.getByText('Page 1')).toBeInTheDocument()
+      // `/Effective/` alone also matches the visually-hidden <dt> label.
+      expect(screen.getByText(/^Effective \d/)).toBeInTheDocument()
+
+      const link = screen.getByRole('link', { name: /bank\.example\.com/ })
+      expect(link).toHaveAttribute('href', 'https://bank.example.com/charges.pdf')
+      expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
+    })
+
+    it('names missing metadata instead of leaving it blank', async () => {
+      const user = userEvent.setup()
+      render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+      await user.click(screen.getByRole('button', { name: /1 source/i }))
+
+      // The default factory citation has no title, URL or effective date.
+      expect(screen.getByText('Untitled document')).toBeInTheDocument()
+      expect(screen.getByText(/Uploaded document — no public link/)).toBeInTheDocument()
+      expect(screen.getByText('Effective date not stated')).toBeInTheDocument()
+      expect(screen.getByText(/Not stated by this source/)).toBeInTheDocument()
+    })
+
+    it('never renders a link when the source has no URL', async () => {
+      const user = userEvent.setup()
+      render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+      await user.click(screen.getByRole('button', { name: /1 source/i }))
+
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    })
+
+    it('numbers citations continuously across claims', async () => {
+      const user = userEvent.setup()
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [
+                makeClaim({
+                  text: 'First claim.',
+                  citations: [makeCitation({ chunk_id: 'a' }), makeCitation({ chunk_id: 'b' })],
+                }),
+                makeClaim({
+                  text: 'Second claim.',
+                  citations: [makeCitation({ chunk_id: 'c' })],
+                }),
+              ],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      // The second claim's single source must be [3], not a second [1].
+      await user.click(screen.getByRole('button', { name: /2 sources/i }))
+      await user.click(screen.getByRole('button', { name: /1 source/i }))
+
+      const items = screen.getAllByRole('listitem')
+      const text = items.map((item) => item.textContent ?? '').join(' ')
+      expect(text).toContain('3')
+    })
+
+    it('marks a claim that arrived with no source at all', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({ claims: [makeClaim({ citations: [] })] }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText('No source attached to this statement.')).toBeInTheDocument()
+    })
+  })
+
+  describe('partial answers', () => {
+    it('lists what was not answered', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              state: 'partial',
+              unanswered_aspects: ['Minimum balance for senior citizens'],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText('Partial answer')).toBeInTheDocument()
+      expect(screen.getByText('Not answered from the sources')).toBeInTheDocument()
+      expect(screen.getByText('Minimum balance for senior citizens')).toBeInTheDocument()
+    })
+  })
+
+  describe('conflicting evidence', () => {
+    it('shows both sides without resolving them', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({ state: 'conflicting_evidence', conflicts: [makeConflict()] }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      // The badge states the status; the panel heading is worded differently.
+      expect(screen.getByText('Sources disagree')).toBeInTheDocument()
+      expect(screen.getByText('Where the sources differ')).toBeInTheDocument()
+      expect(screen.getByText('The annual debit card fee is Rs. 199.')).toBeInTheDocument()
+      expect(screen.getByText('The annual debit card fee is Rs. 250.')).toBeInTheDocument()
+    })
+
+    it('refuses to imply the later effective date wins', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              state: 'conflicting_evidence',
+              conflicts: [makeConflict({ date_separated: true })],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText(/does not assume the later one applies/i)).toBeInTheDocument()
+    })
+  })
+
+  describe('insufficient evidence', () => {
+    it('does not present the refusal as an answer', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              state: 'insufficient_evidence',
+              text: 'Answer generation is disabled (AURA_ANSWER_PROVIDER=disabled).',
+              claims: [],
+              provider: 'disabled',
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText('Not enough evidence')).toBeInTheDocument()
+      expect(screen.getByText(/Nothing has been guessed/)).toBeInTheDocument()
+      // No claim list, so no citation disclosure.
+      expect(screen.queryByRole('button', { name: /source/i })).not.toBeInTheDocument()
+    })
+
+    it('explains the disabled provider rather than showing a blank answer', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({ state: 'insufficient_evidence', claims: [], provider: 'disabled' }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText(/Answer composition is switched off/)).toBeInTheDocument()
+    })
+  })
+
+  describe('out of scope', () => {
+    it('hands off safely without inventing contact details', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              state: 'out_of_scope',
+              text: 'This assistant has no access to individual account details.',
+              claims: [],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText('This needs an authenticated channel')).toBeInTheDocument()
+      expect(screen.getByText(/never share an account number/i)).toBeInTheDocument()
+      // VITE_SUPPORT_CHANNELS is unset in tests, so no links may be rendered.
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('verification transparency', () => {
+    it('reports discarded claims', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({ rejected_claim_count: 2 }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      expect(screen.getByText(/2 proposed statements were discarded/)).toBeInTheDocument()
+    })
+
+    it('always shows backend limitations', () => {
+      render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+      expect(screen.getByText('Limitations')).toBeInTheDocument()
+      expect(screen.getByText(/uncalibrated structural defaults/)).toBeInTheDocument()
+    })
+
+    it('warns that retrieval scores are uncalibrated', async () => {
+      const user = userEvent.setup()
+      render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+      await user.click(screen.getByRole('button', { name: /how this was retrieved/i }))
+
+      expect(screen.getByText(/Treat these scores as diagnostics/)).toBeInTheDocument()
+    })
+  })
+
+  describe('language', () => {
+    it('flags an answer that came back in another language', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({ answer: makeAnswer({ language: 'en' }) })}
+          requestedLanguage="hi"
+        />,
+      )
+
+      expect(screen.getByText(/quotes the source documents as they were published/)).toBeInTheDocument()
+    })
+
+    it('says nothing when the languages match', () => {
+      render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
+
+      expect(
+        screen.queryByText(/quotes the source documents as they were published/),
+      ).not.toBeInTheDocument()
+    })
+  })
+})

@@ -37,82 +37,11 @@ from dataclasses import dataclass
 
 from app.services.answers.base import Claim, ConflictReport
 from app.services.answers.facts import Fact, FactKind
+from app.services.answers.vocabulary import qualifiers_of, subject_of
+from app.services.assistant.topics import products_in_text
 
 __all__ = ["detect_conflicts"]
 
-
-#: Words that identify what a number is *about*. A claim mentioning "annual
-#: fee" and one mentioning "replacement charge" are not in conflict even at
-#: different amounts, because they describe different charges.
-_SUBJECT_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("annual fee", ("annual fee", "annual maintenance", "yearly fee", "वार्षिक शुल्क")),
-    ("replacement charge", ("replacement", "reissue", "re-issue", "प्रतिस्थापन")),
-    ("joining fee", ("joining fee", "issuance fee", "issue fee")),
-    ("late payment fee", ("late payment", "late fee", "overdue")),
-    ("interest rate", ("interest", "rate of interest", "ब्याज", "प्रतिफल")),
-    ("minimum balance", ("minimum balance", "average balance", "न्यूनतम शेष")),
-    ("penalty", ("penalty", "penal", "shortfall", "जुर्माना", "दंड")),
-    ("premature withdrawal", ("premature", "before maturity", "early closure")),
-    ("atm withdrawal", ("atm", "cash withdrawal", "नकद निकासी", "एटीएम")),
-    ("tenure", ("tenure", "term", "maturity", "अवधि")),
-    ("eligibility age", ("age", "aged", "years of age", "आयु")),
-)
-
-#: Qualifiers that make two different values compatible. A difference that any
-#: of these could explain is not reported.
-_VARIANT_TERMS: tuple[str, ...] = (
-    "classic",
-    "platinum",
-    "gold",
-    "silver",
-    "premium",
-    "signature",
-    "infinite",
-    "titanium",
-    "basic",
-    "lite",
-    "select",
-    "priority",
-)
-
-_SEGMENT_TERMS: tuple[str, ...] = (
-    "senior",
-    "sixty",
-    "60 years",
-    "student",
-    "salary",
-    "salaried",
-    "staff",
-    "employee",
-    "women",
-    "minor",
-    "nri",
-    "pensioner",
-    "वरिष्ठ",
-    "छात्र",
-)
-
-_CONDITION_TERMS: tuple[str, ...] = (
-    "first year",
-    "waived",
-    "waiver",
-    "if ",
-    "unless",
-    "provided that",
-    "subject to",
-    "except",
-    "only for",
-    "in case",
-    "after the",
-    "beyond",
-    "up to",
-    "above",
-    "below",
-    "minimum of",
-    "maximum of",
-    "छूट",
-    "शर्त",
-)
 
 #: Kinds worth comparing. A bare COUNT is too ambiguous to contradict safely —
 #: "5 free withdrawals" and "3 free withdrawals" may well be different
@@ -135,43 +64,23 @@ class _Statement:
     fact: Fact
     subject: str
     qualifiers: frozenset[str]
-
-
-def _subject_of(text: str) -> str | None:
-    """Infer what a number describes from the vocabulary around it."""
-    lowered = text.lower()
-    for label, terms in _SUBJECT_TERMS:
-        if any(term in lowered for term in terms):
-            return label
-    return None
-
-
-def _qualifiers_of(text: str) -> frozenset[str]:
-    """Collect every term that could legitimately explain a different value."""
-    lowered = text.lower()
-    found: set[str] = set()
-    for term in _VARIANT_TERMS:
-        if term in lowered:
-            found.add(f"variant:{term}")
-    for term in _SEGMENT_TERMS:
-        if term in lowered:
-            found.add(f"segment:{term}")
-    for term in _CONDITION_TERMS:
-        if term in lowered:
-            found.add(f"condition:{term.strip()}")
-    return frozenset(found)
+    #: Banking products named in the claim's own text. Empty where the claim
+    #: names none, which is treated as "could be about anything" rather than
+    #: as a product of its own.
+    products: frozenset[str]
 
 
 def _statements(claims: tuple[Claim, ...]) -> list[_Statement]:
     out: list[_Statement] = []
     for claim in claims:
-        subject = _subject_of(claim.text)
+        subject = subject_of(claim.text)
         if subject is None:
             continue
-        qualifiers = _qualifiers_of(claim.text)
+        qualifiers = qualifiers_of(claim.text)
+        products = frozenset(products_in_text(claim.text))
         for fact in claim.facts:
             if fact.kind in _COMPARABLE:
-                out.append(_Statement(claim, fact, subject, qualifiers))
+                out.append(_Statement(claim, fact, subject, qualifiers, products))
     return out
 
 
@@ -180,13 +89,30 @@ def _effective_dates(statement: _Statement) -> set[object]:
 
 
 def _same_product(left: _Statement, right: _Statement) -> bool:
-    """Whether two statements plausibly describe the same product variant.
+    """Whether two statements plausibly describe the same product.
 
-    Different *variants* named explicitly (Classic vs Platinum) separate them.
-    Different documents do not, on their own: a bank may well publish the same
-    fee in two places, and if those disagree that is precisely the conflict
-    worth surfacing.
+    Two separating tests, at two levels of granularity.
+
+    **Different products.** "The annual fee on the savings account is 250
+    rupees" and "the annual fee on the current account is 750 rupees" share a
+    subject — an annual fee — and differ only in the product they are about.
+    Without this test a straightforward product comparison came back as
+    CONFLICTING_EVIDENCE, which is both wrong and useless: comparing two
+    products is a thing users ask for constantly, and the answer cannot be
+    "these sources disagree".
+
+    **Different variants of one product.** Classic against Platinum. Checked
+    separately because the two live in different vocabularies: a variant is a
+    qualifier on a product, not a product.
+
+    A claim that names *no* product does not separate from anything. Silence
+    about the product is not evidence that it is a different one, and treating
+    it as such would suppress the real contradictions this module exists to
+    find — which almost always appear in terse fee-schedule lines.
     """
+    if left.products and right.products and not (left.products & right.products):
+        return False
+
     left_variants = {q for q in left.qualifiers if q.startswith("variant:")}
     right_variants = {q for q in right.qualifiers if q.startswith("variant:")}
     named_different_variants = (

@@ -1,0 +1,277 @@
+/**
+ * A fake `/api/v1/conversations` for component tests.
+ *
+ * The app no longer makes one call per question: it lists threads on mount,
+ * creates one on the first send, then posts into it. A blanket
+ * `fetch.mockResolvedValue(...)` would answer all three with the same body and
+ * prove nothing, so this routes by method and path the way the server does,
+ * and keeps enough state that a reload returns what was stored.
+ *
+ * It is a test double, not a model of the backend. It enforces none of the
+ * tenancy rules — those are tested where they are implemented, against the
+ * real database, in `tests/security/test_conversation_security.py`.
+ */
+import { vi } from 'vitest'
+
+import type {
+  ConversationMessage,
+  ConversationSummary,
+} from '@/lib/api/conversationTypes'
+import type { AssistantResponse } from '@/lib/api/assistantTypes'
+
+export interface FakeThread {
+  summary: ConversationSummary
+  messages: ConversationMessage[]
+}
+
+export interface ConversationApiOptions {
+  /** Threads the account already has. */
+  existing?: FakeThread[]
+  /**
+   * The assistant response for the next submission, in order. The last one is
+   * reused once the list runs out, so a test that only cares about the first
+   * answer does not have to supply one per question.
+   */
+  answers?: AssistantResponse[]
+  /** Status the *next* message submission fails with, if any. */
+  failMessagesWith?: { status: number; body: unknown } | null
+}
+
+let counter = 0
+function nextId(prefix: string): string {
+  counter += 1
+  return `${prefix}-${String(counter).padStart(4, '0')}`
+}
+
+export function makeSummary(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
+  const now = new Date('2026-12-18T10:00:00Z').toISOString()
+  return {
+    id: nextId('conv'),
+    title: 'New conversation',
+    created_at: now,
+    updated_at: now,
+    archived_at: null,
+    message_count: 0,
+    ...overrides,
+  }
+}
+
+export function makeStoredTurn(
+  question: string,
+  response: AssistantResponse,
+  at = '2026-12-18T10:00:01Z',
+): ConversationMessage[] {
+  return [
+    {
+      id: nextId('msg'),
+      role: 'user',
+      content: question,
+      created_at: at,
+      intent: null,
+      status: null,
+      response: null,
+    },
+    {
+      id: nextId('msg'),
+      role: 'assistant',
+      content: response.message,
+      created_at: at,
+      intent: response.intent,
+      status: response.status,
+      response,
+    },
+  ]
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+/**
+ * Install the fake and return a handle to inspect what was asked of it.
+ *
+ * `calls` records `[method, path, body]` so a test can assert on the exact
+ * request — that a retry reused its idempotency key, say, which is invisible
+ * from the rendered output.
+ */
+export function mockConversationApi(options: ConversationApiOptions = {}) {
+  const threads = new Map<string, FakeThread>()
+  for (const thread of options.existing ?? []) {
+    threads.set(thread.summary.id, {
+      summary: { ...thread.summary, message_count: thread.messages.length },
+      messages: [...thread.messages],
+    })
+  }
+
+  const answers = [...(options.answers ?? [])]
+  // `${threadId}:${clientMessageId}` -> the turn it produced, so a resent key
+  // replays instead of storing a second answer, as the server does.
+  const byKey = new Map<string, ConversationMessage[]>()
+  // Lets a test observe the pending state, and lets Stop have something to
+  // abort. Only message submissions are held — the list and create calls are
+  // not what anybody is waiting on.
+  let held: { promise: Promise<void>; release: () => void } | null = null
+  let failMessagesWith = options.failMessagesWith ?? null
+  let failCreateWith: { status: number; body: unknown } | null = null
+  const calls: { method: string; path: string; body: Record<string, unknown> | null }[] = []
+
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const path = String(input)
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null
+    calls.push({ method, path, body })
+
+    const url = new URL(path, 'http://localhost')
+    const segments = url.pathname.replace(/^\/api\/v1\/conversations\/?/, '').split('/')
+    const id = segments[0] || null
+    const isMessages = segments[1] === 'messages'
+
+    if (!url.pathname.startsWith('/api/v1/conversations')) {
+      throw new Error(`unexpected request: ${method} ${path}`)
+    }
+
+    // --- list -------------------------------------------------------------
+    if (method === 'GET' && !id) {
+      const archived = url.searchParams.get('include_archived') === 'true'
+      const items = [...threads.values()]
+        .map((thread) => thread.summary)
+        .filter((summary) => (summary.archived_at !== null) === archived)
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      return json({ items, total: items.length, limit: 50, offset: 0 })
+    }
+
+    // --- create -----------------------------------------------------------
+    if (method === 'POST' && !id) {
+      if (failCreateWith) {
+        const failure = failCreateWith
+        failCreateWith = null
+        return json(failure.body, failure.status)
+      }
+      const summary = makeSummary({ title: (body?.title as string) ?? 'New conversation' })
+      threads.set(summary.id, { summary, messages: [] })
+      return json(summary, 201)
+    }
+
+    const thread = id ? threads.get(id) : undefined
+    if (!thread) return json({ error: { code: 'not_found', message: 'Not found.' } }, 404)
+
+    // --- fetch one --------------------------------------------------------
+    if (method === 'GET') {
+      return json({
+        conversation: thread.summary,
+        messages: thread.messages,
+        total_messages: thread.messages.length,
+        limit: 200,
+        offset: 0,
+      })
+    }
+
+    // --- rename / archive -------------------------------------------------
+    if (method === 'PATCH') {
+      if (typeof body?.title === 'string') thread.summary.title = body.title
+      if (typeof body?.archived === 'boolean') {
+        thread.summary.archived_at = body.archived ? new Date().toISOString() : null
+      }
+      return json(thread.summary)
+    }
+
+    if (method === 'DELETE') {
+      threads.delete(thread.summary.id)
+      return new Response(null, { status: 204 })
+    }
+
+    // --- submit a question ------------------------------------------------
+    if (method === 'POST' && isMessages) {
+      if (held) {
+        const gate = held
+        await new Promise<void>((resolve, reject) => {
+          const signal = init?.signal
+          if (signal?.aborted) {
+            reject(new DOMException('Aborted', 'AbortError'))
+            return
+          }
+          signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          })
+          void gate.promise.then(resolve)
+        })
+      }
+
+      if (failMessagesWith) {
+        const failure = failMessagesWith
+        // One failure, then back to normal, so a test can assert a retry
+        // succeeds without reaching back in to reset anything.
+        failMessagesWith = null
+        return json(failure.body, failure.status)
+      }
+
+      const key = body?.client_message_id
+        ? `${thread.summary.id}:${String(body.client_message_id)}`
+        : null
+      const replayed = key ? byKey.get(key) : undefined
+      if (replayed) {
+        return json(
+          {
+            conversation: thread.summary,
+            user_message: replayed[0],
+            assistant_message: replayed[1],
+            idempotent_replay: true,
+          },
+          200,
+        )
+      }
+
+      const response = answers.length > 1 ? answers.shift()! : answers[0]
+      if (!response) throw new Error('mockConversationApi: no answer configured')
+
+      const turn = makeStoredTurn(String(body?.question ?? ''), response)
+      if (key) byKey.set(key, turn)
+      thread.messages.push(...turn)
+      thread.summary.message_count = thread.messages.length
+      thread.summary.updated_at = new Date().toISOString()
+      if (thread.summary.title === 'New conversation') {
+        thread.summary.title = String(body?.question ?? '').slice(0, 60)
+      }
+      return json(
+        {
+          conversation: thread.summary,
+          user_message: turn[0],
+          assistant_message: turn[1],
+          idempotent_replay: false,
+        },
+        201,
+      )
+    }
+
+    throw new Error(`unexpected request: ${method} ${path}`)
+  })
+
+  return {
+    fetchMock,
+    calls,
+    threads,
+    /** Make the next submission fail. */
+    failNext(status: number, body: unknown) {
+      failMessagesWith = { status, body }
+    },
+    /** Make the next thread creation fail. */
+    failNextCreate(status: number, body: unknown) {
+      failCreateWith = { status, body }
+    },
+    /** Hold every submission until the returned function is called. */
+    holdMessages(): () => void {
+      let release!: () => void
+      const promise = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      held = { promise, release }
+      return () => {
+        held = null
+        release()
+      }
+    },
+  }
+}

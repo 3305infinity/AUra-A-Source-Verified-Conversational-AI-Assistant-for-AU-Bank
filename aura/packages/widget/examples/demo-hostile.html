@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AUra widget — plain HTML integration</title>
+
+    <!--
+      A deliberately hostile host page.
+
+      The reset below is the kind of thing a real marketing site ships, and
+      every rule in it would wreck an un-isolated widget: a global box-sizing
+      change, a font-size reset, forced uppercase buttons, and a `* { margin }`
+      sweep. The widget renders inside a shadow root, so none of it reaches in
+      — and nothing in the widget's stylesheet reaches back out to this page.
+
+      Open this file, then compare the panel against the page around it.
+    -->
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: content-box !important;
+        margin: 0;
+      }
+      html {
+        font-size: 9px;
+      }
+      body {
+        font-family: "Comic Sans MS", cursive;
+        background: #fdf4ff;
+        color: #4a044e;
+        padding: 2rem;
+        line-height: 1.2;
+      }
+      button {
+        text-transform: uppercase !important;
+        letter-spacing: 0.3em !important;
+        border: 4px dashed #a21caf !important;
+        background: #fae8ff !important;
+        padding: 2rem !important;
+      }
+      a {
+        color: #f0abfc;
+      }
+      ul {
+        list-style: "\2620  ";
+      }
+      textarea,
+      select {
+        transform: rotate(2deg);
+      }
+      main {
+        max-width: 60rem;
+      }
+      h1 {
+        font-size: 3rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Example Bank</h1>
+      <p>
+        This page uses an aggressive CSS reset and a decorative font. The AUra
+        widget in the corner should be unaffected by all of it.
+      </p>
+      <button type="button" id="host-button">A host page button</button>
+      <ul>
+        <li>Host list item</li>
+      </ul>
+      <p id="host-status"></p>
+    </main>
+
+    <!--
+      The integration itself.
+
+      `data-aura-widget` auto-initialises on load. `data-aura-api` is optional
+      and defaults to the origin the script was served from, which is usually
+      right; it is spelled out here because this file is opened from disk.
+    -->
+    <script
+      src="../dist/aura.js"
+      data-aura-widget="SVYdWCOziHqcwQjIARAfAJIfR-te30N4"
+      data-aura-api="http://localhost:8001"
+      data-aura-language="en"
+    ></script>
+
+    <script>
+      // Host JavaScript that throws. The widget must keep working.
+      document.getElementById('host-button').addEventListener('click', () => {
+        document.getElementById('host-status').textContent =
+          'The host page just threw an error. The widget should still answer.';
+        throw new Error('deliberate host-page error');
+      });
+
+      // The global API is available for explicit control as well.
+      window.addEventListener('load', () => {
+        console.log('AuraWidget instances:', window.AuraWidget?.count);
+      });
+    </script>
+  </body>
+</html>

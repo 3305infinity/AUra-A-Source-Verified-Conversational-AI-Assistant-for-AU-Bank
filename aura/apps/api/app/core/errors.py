@@ -51,6 +51,7 @@ class ErrorCode(str, enum.Enum):
 
     # --- Validation ---
     VALIDATION_ERROR = "validation_error"
+    RATE_LIMITED = "rate_limited"
     UNSUPPORTED_MEDIA_TYPE = "unsupported_media_type"
     PAYLOAD_TOO_LARGE = "payload_too_large"
 
@@ -167,6 +168,37 @@ class PayloadTooLargeError(AuraError):
     code = ErrorCode.PAYLOAD_TOO_LARGE
 
 
+class RateLimitedError(AuraError):
+    """Too many requests from one caller.
+
+    Carries `Retry-After` because a client that does not know when to come
+    back will either give up or spin. The widget reads it and shows a wait
+    rather than an error.
+
+    The message deliberately does not say which limit was hit or how much
+    allowance remains. Both would let someone map the limiter cheaply, and
+    neither helps a legitimate caller, who only needs to know how long to
+    wait.
+    """
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    code = ErrorCode.RATE_LIMITED
+
+    def __init__(
+        self,
+        message: str = "Too many requests. Please wait a moment and try again.",
+        *,
+        retry_after: int = 1,
+        limit: int | None = None,
+    ) -> None:
+        super().__init__(
+            message,
+            headers={"Retry-After": str(max(1, retry_after))},
+            log_context={"limit": limit} if limit is not None else {},
+        )
+        self.retry_after = max(1, retry_after)
+
+
 class ProviderUnavailableError(AuraError):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     code = ErrorCode.PROVIDER_UNAVAILABLE
@@ -243,6 +275,7 @@ async def http_exception_handler(request: Request, exc: Exception) -> JSONRespon
         status.HTTP_413_REQUEST_ENTITY_TOO_LARGE: ErrorCode.PAYLOAD_TOO_LARGE,
         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: ErrorCode.UNSUPPORTED_MEDIA_TYPE,
         status.HTTP_422_UNPROCESSABLE_ENTITY: ErrorCode.VALIDATION_ERROR,
+        status.HTTP_429_TOO_MANY_REQUESTS: ErrorCode.RATE_LIMITED,
         status.HTTP_503_SERVICE_UNAVAILABLE: ErrorCode.SERVICE_UNAVAILABLE,
     }.get(exc.status_code, ErrorCode.INTERNAL_ERROR)
 

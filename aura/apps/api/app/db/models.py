@@ -150,6 +150,50 @@ ACTIVE_JOB_STATUSES = frozenset(
 )
 
 
+class MessageRole(str, enum.Enum):
+    """Who produced a conversation message.
+
+    Only two values, and deliberately not "system": AUra sends no system
+    prompt, because no model is prompted. A third value would imply a turn
+    type the workflow layer has no way to produce.
+    """
+
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class FeedbackRating(str, enum.Enum):
+    """Whether an answer helped. Deliberately binary.
+
+    A five-star scale invites a middle value that means nothing actionable,
+    and the thing an operator needs from feedback is a list of answers to go
+    and read. `reason` carries the nuance.
+    """
+
+    HELPFUL = "helpful"
+    NOT_HELPFUL = "not_helpful"
+
+
+class FeedbackReason(str, enum.Enum):
+    """Why an answer was marked unhelpful.
+
+    A closed set, because free text alone is unanalysable at volume and
+    because an open box is where people paste account numbers. `comment` is
+    still available and is screened for credentials before it is stored.
+
+    These map onto the failure modes the evaluation framework measures, so a
+    spike in `INCORRECT_CITATION` from real users can be checked against the
+    citation metrics directly rather than through interpretation.
+    """
+
+    INCORRECT_ANSWER = "incorrect_answer"
+    MISSING_INFORMATION = "missing_information"
+    IRRELEVANT_RESULT = "irrelevant_result"
+    INCORRECT_CITATION = "incorrect_citation"
+    WRONG_LANGUAGE = "wrong_language"
+    OTHER = "other"
+
+
 class VersionStatus(str, enum.Enum):
     """State of one source version.
 
@@ -164,6 +208,88 @@ class VersionStatus(str, enum.Enum):
     ACTIVE = "active"
     SUPERSEDED = "superseded"
     FAILED = "failed"
+
+
+class UrlInclusion(str, enum.Enum):
+    """Whether a discovered URL is wanted in the knowledge base.
+
+    `PENDING` is the honest default for a URL that has been seen but not yet
+    judged. Nothing is ever dropped on the floor: a URL that is not wanted is
+    recorded `EXCLUDED` with a reason, so "why is this page not answerable?"
+    has an answer in data rather than in someone's memory.
+    """
+
+    PENDING = "pending"
+    INCLUDED = "included"
+    EXCLUDED = "excluded"
+
+
+class UrlContentKind(str, enum.Enum):
+    """What a discovered URL points at.
+
+    Separated from `content_type` because the decision that matters downstream
+    is "which extractor runs", and that survives a server sending
+    `application/octet-stream` for a PDF.
+    """
+
+    HTML = "html"
+    PDF = "pdf"
+    OTHER = "other"
+    UNKNOWN = "unknown"
+
+
+class ChangeCategory(str, enum.Enum):
+    """What kind of change a re-crawl found.
+
+    These are deliberately coarse. Step 6 warns against assuming every textual
+    change is financially important, so the categories that *are* financially
+    important — rates, fees, eligibility, effective dates — are named, and
+    everything else is `EDITORIAL`. The categoriser may only promote a change
+    out of `EDITORIAL` on evidence it can point at.
+    """
+
+    NEW_PAGE = "new_page"
+    REMOVED_PAGE = "removed_page"
+    REDIRECT_CHANGED = "redirect_changed"
+    RATE_CHANGED = "rate_changed"
+    FEE_CHANGED = "fee_changed"
+    ELIGIBILITY_CHANGED = "eligibility_changed"
+    EFFECTIVE_DATE_CHANGED = "effective_date_changed"
+    TABLE_CHANGED = "table_changed"
+    EDITORIAL = "editorial"
+
+
+class ChangeProcessingStatus(str, enum.Enum):
+    """How far a detected change has got through the pipeline."""
+
+    DETECTED = "detected"
+    INDEXED = "indexed"
+    FAILED = "failed"
+
+
+class RefreshTrigger(str, enum.Enum):
+    """What caused a refresh run to start."""
+
+    SCHEDULED = "scheduled"
+    MANUAL_FULL = "manual_full"
+    MANUAL_SELECTED = "manual_selected"
+    MANUAL_RETRY = "manual_retry"
+
+
+class RefreshRunStatus(str, enum.Enum):
+    """Lifecycle of one batch refresh.
+
+    `RUNNING` is not a success. Step 7 requires that an incomplete run can never
+    be mistaken for a successful one, so there is no path that reports progress
+    as an outcome: a run leaves `RUNNING` only by being completed, failed, or
+    reaped as `INTERRUPTED` after a worker died.
+    """
+
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    INTERRUPTED = "interrupted"
 
 
 class CrawlStatus(str, enum.Enum):
@@ -708,6 +834,282 @@ class CrawlRun(Base):
 
 
 # --------------------------------------------------------------------------- #
+# DiscoveredUrl
+# --------------------------------------------------------------------------- #
+
+
+class DiscoveredUrl(Base, TimestampMixin):
+    """One URL the discovery pass has seen, wanted or not.
+
+    This is the *inventory*, and it is deliberately a different table from
+    `sources`. A `Source` is something an administrator approved and AUra is
+    allowed to fetch; a `DiscoveredUrl` is something that merely exists. Keeping
+    them apart is what lets the five populations Step 2 asks for stay
+    distinguishable — discovered, relevant, approved, crawled, indexed — instead
+    of collapsing into one ambiguous "source" count.
+
+    `source_id` is the join between the two and is null until a URL is promoted,
+    so "approved" is never inferred from the inventory's own columns.
+    """
+
+    __tablename__ = "discovered_urls"
+    __table_args__ = (
+        # Same shape as sources: one tenant cannot hold a canonical URL twice,
+        # two tenants can hold it independently.
+        UniqueConstraint("owner_id", "canonical_url", name="uq_discovered_urls_owner_canonical"),
+        CheckConstraint(
+            "content_hash IS NULL OR length(content_hash) = 64",
+            name="ck_discovered_urls_hash_sha256",
+        ),
+        # An exclusion without a reason is exactly the silent discard Step 2
+        # forbids, so the database refuses to store one.
+        CheckConstraint(
+            "inclusion <> 'EXCLUDED' OR exclusion_reason IS NOT NULL",
+            name="ck_discovered_urls_exclusion_has_reason",
+        ),
+        CheckConstraint(
+            "priority >= 0 AND priority <= 100", name="ck_discovered_urls_priority_range"
+        ),
+        CheckConstraint("failure_count >= 0", name="ck_discovered_urls_failure_count"),
+        Index("ix_discovered_urls_owner_id", "owner_id"),
+        Index("ix_discovered_urls_owner_inclusion", "owner_id", "inclusion"),
+        Index("ix_discovered_urls_category", "owner_id", "page_category"),
+        Index("ix_discovered_urls_source_id", "source_id"),
+        # Drives "what should this refresh fetch next?" — included URLs in
+        # priority order, cheapest-first on the last attempt.
+        Index(
+            "ix_discovered_urls_crawl_queue",
+            "owner_id",
+            "inclusion",
+            "priority",
+            "last_crawl_attempt_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    # --- identity -------------------------------------------------------- #
+    # All three are kept because they answer different questions: what the
+    # sitemap said, where we actually landed, and what the page calls itself.
+    original_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    final_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    canonical_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+
+    # --- discovery ------------------------------------------------------- #
+    discovery_method: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: The page this URL was found on, for link- and PDF-discovered URLs. Null
+    #: for sitemap entries, which have no referrer.
+    discovered_from_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    first_discovered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    last_discovered_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    # --- classification -------------------------------------------------- #
+    page_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_kind: Mapped[UrlContentKind] = mapped_column(
+        SAEnum(UrlContentKind, name="url_content_kind", native_enum=True),
+        nullable=False,
+        default=UrlContentKind.UNKNOWN,
+    )
+    inclusion: Mapped[UrlInclusion] = mapped_column(
+        SAEnum(UrlInclusion, name="url_inclusion", native_enum=True),
+        nullable=False,
+        default=UrlInclusion.PENDING,
+    )
+    #: Why this URL was proposed, or why it was not. Free text written by the
+    #: classifier, never by a user.
+    inclusion_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exclusion_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exclusion_class: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    #: 0 is crawled first. Derived from the Step 3 priority list.
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=50)
+
+    # --- observed state -------------------------------------------------- #
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    content_type: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_crawl_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_successful_crawl_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # --- promotion ------------------------------------------------------- #
+    #: Set when this URL becomes a registered source. Null means "inventory
+    #: only" — never fetched, never approved.
+    source_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("sources.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    def __repr__(self) -> str:
+        # URL omitted: inventory rows are logged in bulk and a URL is the one
+        # field here that is worth keeping out of a log line by default.
+        return f"DiscoveredUrl(id={self.id!s}, inclusion={self.inclusion.value})"
+
+
+# --------------------------------------------------------------------------- #
+# RefreshRun
+# --------------------------------------------------------------------------- #
+
+
+class RefreshRun(Base):
+    """One batch refresh of the corpus, scheduled or operator-triggered.
+
+    `CrawlRun` already records *per-source* attempts. This is the level above:
+    the thing an operator means by "last night's crawl". Both exist because
+    "which page failed?" and "did the refresh finish?" are different questions
+    and conflating them is how an incomplete run gets reported as a success.
+
+    The partial unique index on `status = 'RUNNING'` is the concurrency control
+    Step 7 asks for: PostgreSQL, not application code, refuses a second
+    simultaneous run.
+    """
+
+    __tablename__ = "refresh_runs"
+    __table_args__ = (
+        # At most one run in flight, enforced by the database so two workers
+        # racing cannot both win. Matches the predicate style used by
+        # uq_source_versions_one_active: the stored label is the member NAME.
+        Index(
+            "uq_refresh_runs_one_running",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("status = 'RUNNING'"),
+        ),
+        CheckConstraint(
+            "finished_at IS NULL OR finished_at >= started_at",
+            name="ck_refresh_runs_finished_after_started",
+        ),
+        Index("ix_refresh_runs_owner_started", "owner_id", "started_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    trigger: Mapped[RefreshTrigger] = mapped_column(
+        SAEnum(RefreshTrigger, name="refresh_trigger", native_enum=True), nullable=False
+    )
+    status: Mapped[RefreshRunStatus] = mapped_column(
+        SAEnum(RefreshRunStatus, name="refresh_run_status", native_enum=True),
+        nullable=False,
+        default=RefreshRunStatus.RUNNING,
+    )
+    #: Subject of the administrator who pressed the button; null when the
+    #: scheduler started it. Recorded so a manual refresh is attributable.
+    triggered_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: Updated as the run progresses. Lets a stalled run be told apart from a
+    #: slow one, and lets the reaper find runs whose worker died.
+    heartbeat_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    # --- counters (Step 7) ------------------------------------------------ #
+    urls_discovered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    urls_eligible: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    urls_crawled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    urls_changed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    urls_unchanged: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    urls_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    documents_indexed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pdfs_discovered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pdfs_indexed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    #: Operator-facing summary. Never contains fetched page content.
+    failure_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    def __repr__(self) -> str:
+        return f"RefreshRun(id={self.id!s}, status={self.status.value})"
+
+
+# --------------------------------------------------------------------------- #
+# ContentChange
+# --------------------------------------------------------------------------- #
+
+
+class ContentChange(Base):
+    """A difference between two versions of the same source.
+
+    Kept forever. Step 6 requires enough history to explain which source backed
+    an answer, and a change log that is pruned cannot do that. The row points at
+    two `source_versions` rows rather than storing the content, so the evidence
+    is the version history itself.
+    """
+
+    __tablename__ = "content_changes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["source_id", "owner_id"],
+            ["sources.id", "sources.owner_id"],
+            ondelete="CASCADE",
+            name="fk_content_changes_source_owner",
+        ),
+        Index("ix_content_changes_owner_detected", "owner_id", "detected_at"),
+        Index("ix_content_changes_source", "source_id", "detected_at"),
+        Index("ix_content_changes_category", "owner_id", "category"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    refresh_run_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+    #: Null for a first version or a newly discovered page — there is nothing
+    #: to compare against, and inventing one would misreport a new page as a
+    #: change.
+    previous_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), nullable=True
+    )
+    new_version_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+    category: Mapped[ChangeCategory] = mapped_column(
+        SAEnum(ChangeCategory, name="change_category", native_enum=True), nullable=False
+    )
+    #: Whether this change reached the version that retrieval actually serves.
+    #: A change detected on a version that failed to index is still recorded,
+    #: but it did not affect what users are answered from.
+    affects_retrieval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    processing_status: Mapped[ChangeProcessingStatus] = mapped_column(
+        SAEnum(ChangeProcessingStatus, name="change_processing_status", native_enum=True),
+        nullable=False,
+        default=ChangeProcessingStatus.DETECTED,
+    )
+
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    #: Structured evidence for the category — which numbers moved, which
+    #: headings appeared. Never the page text itself.
+    details: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+    def __repr__(self) -> str:
+        return f"ContentChange(id={self.id!s}, category={self.category.value})"
+
+
+# --------------------------------------------------------------------------- #
 # IngestionJob
 # --------------------------------------------------------------------------- #
 
@@ -852,3 +1254,327 @@ class ProcessingError(Base):
 
     def __repr__(self) -> str:
         return f"ProcessingError(job={self.job_id!s}, stage={self.stage}, attempt={self.attempt})"
+
+
+# --------------------------------------------------------------------------- #
+# Conversations
+# --------------------------------------------------------------------------- #
+
+
+class Conversation(Base, TimestampMixin):
+    """One chat thread belonging to exactly one tenant.
+
+    Tenancy is structural, following the same pattern as `Document`/`Chunk`:
+    `(id, owner_id)` is UNIQUE so that `ConversationMessage` can carry a
+    composite foreign key. A message whose `owner_id` disagrees with its
+    conversation's is rejected by PostgreSQL, not by a predicate someone has
+    to remember to write.
+
+    `archived_at` rather than a row delete is the default lifecycle. A banking
+    conversation is a record of what the bank told someone, and a user who
+    archives a thread by accident should not destroy that. Hard deletion is
+    offered separately and is explicit.
+    """
+
+    __tablename__ = "conversations"
+    __table_args__ = (
+        # Target of the composite FK from conversation_messages.
+        UniqueConstraint("id", "owner_id", name="uq_conversations_id_owner"),
+        CheckConstraint("length(title) > 0", name="ck_conversations_title_not_empty"),
+        CheckConstraint("length(title) <= 200", name="ck_conversations_title_length"),
+        Index("ix_conversations_owner_id", "owner_id"),
+        # The sidebar query: a tenant's live threads, most recent first.
+        Index(
+            "ix_conversations_owner_active",
+            "owner_id",
+            "archived_at",
+            "updated_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Derived from the first question, or set by the user. Never generated by
+    #: a model — this phase adds no summarisation.
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    messages: Mapped[list[ConversationMessage]] = relationship(
+        back_populates="conversation",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ConversationMessage.created_at",
+    )
+
+    def __repr__(self) -> str:
+        # Never render the title — a banking question can carry personal
+        # detail, and a repr reaches logs and tracebacks (SEC-10).
+        return f"Conversation(id={self.id!s}, messages={len(self.messages)})"
+
+
+class ConversationMessage(Base):
+    """One turn. A user question, or the assistant result that answered it.
+
+    `payload` holds the full `AssistantResponse` as it was returned, so a
+    reloaded conversation renders exactly what the user saw — claims,
+    citations, comparison cells, calculation figures and abstention states
+    included. It is written from the API's own JSON serialisation, which emits
+    `Decimal` as a **string**: an instalment must survive a round trip through
+    storage without ever becoming a float.
+
+    What is deliberately absent: tokens, headers, credentials, and any
+    account or transaction detail. Account-specific questions never reach a
+    workflow that produces one, and the payload is a projection of a response
+    AUra itself composed from approved documents.
+    """
+
+    __tablename__ = "conversation_messages"
+    __table_args__ = (
+        # The structural tenant guarantee: a message cannot be attached to
+        # another tenant's conversation, whatever the application does.
+        ForeignKeyConstraint(
+            ["conversation_id", "owner_id"],
+            ["conversations.id", "conversations.owner_id"],
+            ondelete="CASCADE",
+            name="fk_conversation_messages_conversation_owner",
+        ),
+        CheckConstraint("length(content) <= 8000", name="ck_conversation_messages_content_length"),
+        # Idempotency: a retried submission carries the same client key and
+        # must not produce a second turn. `role` is part of the key because
+        # one submission legitimately writes *two* rows — the question and
+        # the answer — and a two-column constraint would reject the pair it
+        # exists to protect. What it forbids is a second question, or a
+        # second answer, under the same key. Scoped to the conversation so
+        # two tenants cannot collide; NULL stays unconstrained.
+        UniqueConstraint(
+            "conversation_id",
+            "client_message_id",
+            "role",
+            name="uq_conversation_messages_client_id",
+        ),
+        # Target of the composite FK from `answer_feedback`, so that a piece
+        # of feedback cannot be attached to another tenant's message. Same
+        # structural pattern as `conversations` → `conversation_messages`.
+        UniqueConstraint("id", "owner_id", name="uq_conversation_messages_id_owner"),
+        Index("ix_conversation_messages_owner_id", "owner_id"),
+        Index("ix_conversation_messages_conversation", "conversation_id", "created_at"),
+        # Analytics scans group persisted answers by outcome over a time
+        # window. Without this the dashboard sequentially scans every message
+        # a tenant has ever sent on each refresh.
+        Index("ix_conversation_messages_owner_created", "owner_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    owner_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+
+    role: Mapped[MessageRole] = mapped_column(
+        SAEnum(MessageRole, name="message_role", native_enum=True),
+        nullable=False,
+    )
+    #: The question, or the assistant's prose. Bounded by a CHECK as well as by
+    #: the request schema, so a direct writer cannot store an unbounded blob.
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+
+    #: Which workflow ran, and how it ended. Null on a user turn. Stored as
+    #: plain strings rather than the enums so that a future intent does not
+    #: require a migration to read old rows back.
+    intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    #: The full structured response. Null on a user turn.
+    payload: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+
+    #: Client-supplied idempotency key for the submission that produced this
+    #: turn. Both messages of one turn share it.
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    #: Wall-clock milliseconds the assistant took to produce this turn, server
+    #: side. Null on a user turn, and null on any answer stored before this
+    #: column existed — which is why the analytics layer reports the sample
+    #: size alongside every percentile rather than implying it covers
+    #: everything.
+    #:
+    #: Persisted rather than held in a process-local histogram because the
+    #: dashboard must survive a restart, and because a percentile over three
+    #: answers is a number an operator needs to be told not to trust.
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    #: `clock_timestamp()`, not `now()`. `now()` is the *transaction* start
+    #: time, so a question and the answer written beside it in one transaction
+    #: received an identical timestamp and the transcript order fell back to a
+    #: random UUID — the reply could sort above the question it answered.
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
+    )
+
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
+
+    def __repr__(self) -> str:
+        # Never render content (SEC-10).
+        return f"ConversationMessage(id={self.id!s}, role={self.role.value})"
+
+
+# --------------------------------------------------------------------------- #
+# Feedback
+# --------------------------------------------------------------------------- #
+
+
+class AnswerFeedback(Base, TimestampMixin):
+    """One tenant's verdict on one assistant turn.
+
+    Tenancy is structural, not a predicate: the composite foreign key to
+    `(conversation_messages.id, owner_id)` means PostgreSQL rejects feedback
+    attached to another tenant's message. An attacker who guesses a message id
+    gets a foreign-key violation, not someone else's row.
+
+    **One row per message per tenant**, enforced by a unique constraint. That
+    is what stops a client retrying a submission from accumulating records:
+    a second submission updates the first rather than inserting beside it,
+    which also gives correction and withdrawal for free.
+
+    `withdrawn_at` rather than a delete. Feedback is evidence about how the
+    product behaved on a date, and a withdrawn verdict should stop counting
+    without erasing the fact that it was given.
+
+    What this is NOT
+    ----------------
+    Not training data, and not banking content. Nothing here feeds retrieval,
+    generation or the corpus. A user who marks a wrong answer "helpful" does
+    not make it true, and a user who writes "the fee is actually 250" has not
+    published a rate. Feedback routes to a human reviewing a queue; it is
+    never read back into an answer.
+    """
+
+    __tablename__ = "answer_feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["message_id", "owner_id"],
+            ["conversation_messages.id", "conversation_messages.owner_id"],
+            ondelete="CASCADE",
+            name="fk_answer_feedback_message_owner",
+        ),
+        # The duplicate-submission guard. Scoped by owner as well as message
+        # so the constraint reads correctly even though the FK already ties
+        # the two together.
+        UniqueConstraint("message_id", "owner_id", name="uq_answer_feedback_message_owner"),
+        CheckConstraint("length(comment) <= 1000", name="ck_answer_feedback_comment_length"),
+        Index("ix_answer_feedback_owner_id", "owner_id"),
+        # The admin aggregate: counts by rating and reason over a window.
+        Index("ix_answer_feedback_created", "created_at"),
+        Index("ix_answer_feedback_rating", "rating", "reason"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    message_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    owner_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    #: Denormalised so the admin queue can group by thread without a join
+    #: back through messages. Not a foreign key on its own; the composite FK
+    #: above already guarantees the message belongs to this tenant.
+    conversation_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+
+    rating: Mapped[FeedbackRating] = mapped_column(
+        SAEnum(FeedbackRating, name="feedback_rating", native_enum=True), nullable=False
+    )
+    reason: Mapped[FeedbackReason | None] = mapped_column(
+        SAEnum(FeedbackReason, name="feedback_reason", native_enum=True), nullable=True
+    )
+    #: Free text, bounded and **credential-screened before it is stored**.
+    #: A comment box on a banking product is where someone pastes an OTP.
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    #: What the answer looked like when it was judged. Snapshotted rather than
+    #: joined, because the point of feedback is "this answer, on this day" —
+    #: a later re-crawl changes the live answer and must not retroactively
+    #: change what a user was complaining about.
+    answer_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    answer_intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    answer_language: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: Source versions the judged answer actually cited. The link Request W
+    #: asks for: it makes "which document version was wrong" answerable even
+    #: after that version is superseded.
+    cited_source_version_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+
+    #: Withdrawn feedback stops counting but is not erased.
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self) -> str:
+        # Never render the comment (SEC-10): it is user free text.
+        return f"AnswerFeedback(message={self.message_id!s}, rating={self.rating.value})"
+
+
+# --------------------------------------------------------------------------- #
+# Embeddable widget (Request X)
+# --------------------------------------------------------------------------- #
+
+
+class Widget(Base, TimestampMixin):
+    """A registered embeddable assistant belonging to exactly one tenant.
+
+    `public_id` is the value a customer pastes into their HTML. It is public by
+    definition — it travels in a URL path so that a CORS preflight, which
+    carries no body, can still resolve the allowed origins. Everything that
+    follows from that is a deliberate consequence:
+
+    * **A public id is an identifier, not a credential.** It names a widget; it
+      does not prove anything. Possession of one grants an anonymous,
+      origin-checked, rate-limited, short-lived session scoped to a throwaway
+      user, and nothing else. See `docs/widget-security.md`.
+    * **It leaks nothing about the tenant.** Ids are random, not derived from
+      the owner, and the lookup returns an identical 404 for "no such widget",
+      "revoked" and "inactive", so enumeration cannot distinguish a real
+      tenant's disabled widget from a value nobody ever registered.
+
+    `allowed_origins` is the list of scheme+host+port values permitted to open
+    a session. It is checked against the `Origin` header, which a browser sets
+    and page JavaScript cannot forge. It is **not** treated as authentication:
+    a non-browser client can send any Origin it likes, so the origin check is a
+    deployment guard-rail and the session token is the thing that carries
+    authority.
+    """
+
+    __tablename__ = "widgets"
+    __table_args__ = (
+        UniqueConstraint("public_id", name="uq_widgets_public_id"),
+        CheckConstraint("length(public_id) >= 16", name="ck_widgets_public_id_length"),
+        CheckConstraint("length(name) > 0", name="ck_widgets_name_not_empty"),
+        Index("ix_widgets_owner_id", "owner_id"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+
+    #: The embed id. Random, URL-safe, never derived from the owner.
+    public_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: Operator-facing label. Never rendered in the widget.
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+
+    #: Exact origins ("https://example.com"), already normalised on write.
+    allowed_origins: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+
+    #: Customer-controlled presentation only. The platform-enforced half of the
+    #: configuration is not stored here and cannot be overridden from it --
+    #: citations, grounding, abstention and the disclaimer are not options.
+    config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+
+    #: Revocation is a timestamp rather than a delete: a widget id that was
+    #: once live may still be embedded on pages the tenant does not control,
+    #: and those requests should be refused rather than 404 for a new reason.
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    @property
+    def is_live(self) -> bool:
+        return self.revoked_at is None
+
+    def __repr__(self) -> str:
+        # The public id is not secret, but it is still an identifier tied to a
+        # tenant; keep it out of logs by default (SEC-10).
+        return f"Widget(id={self.id!s}, live={self.is_live})"

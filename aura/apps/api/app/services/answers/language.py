@@ -64,6 +64,43 @@ _HINGLISH_MARKERS: tuple[str, ...] = (
     "bataye",
     "shulk",
     "khata",
+    # A calculator question carries its own vocabulary, and the first pass
+    # missed all of it: "10 lakh ke home loan par EMI kitni banegi 8.5% par
+    # 20 saal ke liye?" scored a single marker among twelve words and was
+    # classified English, so a Hinglish question got an English refusal
+    # wording. Every word below has no English reading at all — "lakh" and
+    # "crore" are deliberately absent, because Indian English uses both.
+    "banega",
+    "banegi",
+    "hoga",
+    "hogi",
+    "saal",
+    "mahine",
+    "liye",
+    "sakta",
+    "sakti",
+    "sakte",
+    "kaun",
+    "kaunsa",
+    "kaunse",
+    "konsa",
+    "konse",
+    "kyun",
+    "kyon",
+    "zaroori",
+    "jaruri",
+    "zaruri",
+    "bataiye",
+    "jankari",
+    "jaankari",
+    "wala",
+    "wali",
+    "milti",
+    "milte",
+    "lagenge",
+    "lagti",
+    "hota",
+    "hoti",
 )
 
 _WORD_RE = re.compile(r"[a-z]+")

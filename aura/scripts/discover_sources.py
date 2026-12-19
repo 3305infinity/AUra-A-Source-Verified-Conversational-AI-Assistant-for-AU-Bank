@@ -30,11 +30,23 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+# The classification rules live with the service that also uses them at crawl
+# time. Two copies of a rule set deciding what a bank assistant may read is one
+# copy too many, so this script imports them rather than restating them.
+# `pythonpath` in pyproject.toml only applies under pytest, hence the bootstrap.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps" / "api"))
+
 # lxml rather than xml.etree: a sitemap is remote, untrusted content, and the
 # stdlib parser will happily expand entity bombs. lxml lets entity resolution
 # and network access be switched off explicitly. It is already a dependency
 # (BeautifulSoup uses it), so this adds nothing to the install.
 from lxml import etree
+
+from app.services.ingestion.discovery.classify import (
+    CATEGORY_RULES,
+    MUST_INCLUDE,
+    classify_path,
+)
 
 #: Entities off, no network, no huge trees. All three matter for remote XML.
 _SAFE_PARSER = etree.XMLParser(
@@ -43,163 +55,11 @@ _SAFE_PARSER = etree.XMLParser(
 
 SITEMAP_NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 
+
 #: Categories named in the corpus brief, in priority order. The first rule that
 #: matches a URL wins, so more specific patterns are listed first.
 #:
 #: Patterns match the path, lowercased, without the leading slash.
-CATEGORY_RULES: tuple[tuple[str, str, str], ...] = (
-    # (category, regex, reason)
-    (
-        "interest-rates",
-        r"^interest-rates?(/|$)",
-        "Published rate card; the single most answer-critical page type.",
-    ),
-    (
-        "fees-and-charges",
-        r"(service-fee|schedule-of-charges|fees-and-charges|charges)(/|$)",
-        "Fee schedule; directly answers cost questions.",
-    ),
-    (
-        "savings-account",
-        r"savings-account|salary-account",
-        "Savings/salary account product page.",
-    ),
-    (
-        "current-account",
-        r"current-account",
-        "Current account product page.",
-    ),
-    (
-        "fixed-deposit",
-        r"fixed-deposit|/fd(/|$)|term-deposit",
-        "Fixed deposit product or rate page.",
-    ),
-    (
-        "recurring-deposit",
-        r"recurring-deposit",
-        "Recurring deposit product or rate page.",
-    ),
-    (
-        "credit-card",
-        r"credit-card",
-        "Credit card product, fee or documentation page.",
-    ),
-    (
-        "debit-card",
-        r"debit-card",
-        "Debit card product, fee or documentation page.",
-    ),
-    (
-        "home-loan",
-        r"home-loan|loan-against-property|mortgage",
-        "Home or property loan product page.",
-    ),
-    (
-        "vehicle-loan",
-        r"vehicle-loan|car-loan|two-wheeler|commercial-vehicle|tractor",
-        "Vehicle loan product page.",
-    ),
-    (
-        "personal-loan",
-        r"personal-loan|xpress-loan",
-        "Personal loan product page.",
-    ),
-    (
-        "business-loan",
-        r"business-loan|micro-loan|supply-chain-finance|institutional-finance",
-        "Business lending product page.",
-    ),
-    (
-        "eligibility-and-documents",
-        r"(eligibility|/documents?(/|$)|documentation)",
-        "States eligibility criteria or required documents.",
-    ),
-    (
-        "faq",
-        r"(^faq(/|$)|/faqs?(/|$))",
-        "Official FAQ page.",
-    ),
-    (
-        "terms-and-policies",
-        r"(^tnc(/|$)|terms-and-conditions|privacy|policy|policies|disclosure|consent-for)",
-        "Terms, policy or disclosure document.",
-    ),
-    (
-        "service-requests",
-        r"^support(/|$)",
-        "Customer service / how-do-I page; answers procedural questions.",
-    ),
-    (
-        "deposits-other",
-        r"^interest-rate(/|$)|fcnr|mclr|nri-banking",
-        "Rate or deposit page outside the main rate card.",
-    ),
-    (
-        "cards-other",
-        r"^cards(/|$)|tokenisation",
-        "Card-related page.",
-    ),
-    (
-        "accounts-other",
-        r"^personal-banking(/|$)|^premium-banking(/|$)|^business-banking(/|$)",
-        "Retail or business banking product page.",
-    ),
-)
-
-#: Excluded outright. Each carries the reason, which is reported, not hidden.
-EXCLUSION_RULES: tuple[tuple[str, str, str], ...] = (
-    (
-        "login-or-account",
-        r"netbanking|login|signin|sign-in|/apply-now(/|$)|aadhaar-services",
-        "Login, application or customer-specific entry point.",
-    ),
-    (
-        "marketing",
-        r"^campaign|^campaigns|^offer|^offers|^brand-campaign|^events",
-        "Campaign or promotional page; not reference content.",
-    ),
-    ("blog", r"^blogs?(/|$)", "Blog post; opinion and marketing, not published policy."),
-    (
-        "corporate",
-        r"^investors|^careers|^research|^reports|^sustainability|^about-us|^media",
-        "Corporate/IR content, not customer product information.",
-    ),
-    (
-        "insurance-partner",
-        r"insurance-mutual-funds|future-generali|fgli",
-        "Third-party partner product; not AU Bank published terms.",
-    ),
-    (
-        "interactive-tool",
-        r"calculator",
-        "Interactive calculator; the numbers live in JavaScript, not in text.",
-    ),
-)
-
-#: Pages that must appear regardless of the round-robin budget. These are the
-#: pages most questions actually resolve to, and losing one to a tie-break
-#: would be a silent hole in the corpus.
-MUST_INCLUDE: tuple[str, ...] = (
-    "/interest-rates",
-    "/interest-rates/savings-account-interest-rates",
-    "/interest-rates/fixed-deposit-interest-rates",
-    "/interest-rates/recurring-deposits-interest-rates",
-    "/interest-rates/bulk-fixed-deposit-interest-rates",
-    "/interest-rates/mclr",
-    "/service-fee",
-    "/personal-banking/savings-account",
-    "/personal-banking/current-account",
-    "/personal-banking/home-loan",
-    "/personal-banking/personal-loan",
-    "/cards",
-    "/cards/credit-card",
-    "/cards/credit-card/documents",
-    "/cards/commercial-credit-card/documents",
-    "/faq",
-    "/tnc",
-)
-
-
 @dataclass(frozen=True, slots=True)
 class Candidate:
     url: str
@@ -228,20 +88,20 @@ def _read_sitemap(path: Path) -> list[tuple[str, str]]:
 
 def _classify(path: str) -> tuple[str, str] | None:
     """Return (category, reason), or None when the URL should be excluded."""
-    for _name, pattern, _reason in EXCLUSION_RULES:
-        if re.search(pattern, path):
-            return None
-    for category, pattern, reason in CATEGORY_RULES:
-        if re.search(pattern, path):
-            return category, reason
-    return None
+    verdict = classify_path(path)
+    if not verdict.included:
+        return None
+    assert verdict.category is not None and verdict.reason is not None
+    return verdict.category, verdict.reason
 
 
 def _exclusion_reason(path: str) -> tuple[str, str]:
-    for name, pattern, reason in EXCLUSION_RULES:
-        if re.search(pattern, path):
-            return name, reason
-    return "unmatched", "Did not match any priority category in the corpus brief."
+    """Why a URL was rejected. Never empty — a reason is always recorded."""
+    verdict = classify_path(path)
+    return (
+        verdict.exclusion_class or "unmatched",
+        verdict.exclusion_reason or "Did not match any priority category in the corpus brief.",
+    )
 
 
 def discover(

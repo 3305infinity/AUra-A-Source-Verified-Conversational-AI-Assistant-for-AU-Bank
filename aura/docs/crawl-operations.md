@@ -1,0 +1,517 @@
+# Crawl operations
+
+How AUra discovers, fetches, versions and refreshes the AU Bank corpus, and how
+an operator drives it.
+
+**Status as of 2026-12-18.** The pipeline is built, migrated and tested
+end-to-end against a real database. **No AU Bank page has been fetched**:
+every content URL returns HTTP 403 from the site's edge protection. Section 4
+gives the evidence. Nothing in this document describes content AUra holds —
+the corpus is empty, and every count the dashboard shows for it is zero.
+
+---
+
+## 1. The five populations
+
+The single most important thing to understand about this pipeline is that
+these are five different numbers and the system never lets them blur:
+
+| Population | Where it lives | What it means |
+|---|---|---|
+| **Discovered** | `discovered_urls` | A URL exists. Nothing more. |
+| **Relevant** | `discovered_urls.inclusion = INCLUDED` | The classifier wants it. |
+| **Approved** | `sources.approval_status = APPROVED` | An administrator cleared it, and its domain is on the operator allowlist. AUra may now fetch it. |
+| **Crawled** | `discovered_urls.last_successful_crawl_at` | It was actually fetched. |
+| **Indexed** | `source_versions.status = ACTIVE` | Retrieval will actually serve it. |
+
+Each step is strictly smaller than the one before, and a page can stop at any
+of them. A URL can be relevant and never approved; approved and never fetched;
+fetched and fail to extract. Reporting "3,403 URLs" as if it were a corpus
+would be false in four separate ways, so the dashboard shows all five.
+
+`discovered_urls` is deliberately a separate table from `sources`. A source is
+permission; an inventory row is knowledge. Merging them would mean the act of
+discovering a URL granted the right to fetch it.
+
+---
+
+## 2. Discovery
+
+### Sitemaps
+
+Discovery reads AU Bank's official sitemaps and nothing else. No URL is
+invented, inferred from a search engine or guessed.
+
+```
+https://www.au.bank.in/sitemap-index.xml
+  ├── sitemap.xml        1,336 URLs
+  └── blog-sitemap.xml   2,067 URLs
+                         ───────────
+                         3,403 URLs
+```
+
+The index is traversed automatically (`discovery/sitemap.py`). Traversal is
+bounded by depth and a seen-set, so a sitemap index that points at itself
+terminates instead of recursing until the worker dies — a sitemap is remote,
+untrusted input.
+
+The XML parser has entity resolution, DTD loading and network access all
+switched off explicitly. The stdlib parser would expand an entity bomb.
+
+Sitemaps are read from `AURA_CRAWL_SITEMAP_DIR` (default `var/discovery/`).
+They are read from disk rather than fetched because `sitemap.xml` is behind the
+same edge protection as the rest of the site — see section 4. The captured
+copies are dated 2026-12-16.
+
+### Classification
+
+`discovery/classify.py` holds one rule set, shared by the offline discovery
+script and the running service. Precedence:
+
+1. **Exclusion beats category.** A login page that mentions "savings-account"
+   is still a login page.
+2. First matching category wins; rules are ordered specific-first.
+3. Anything matching nothing is excluded as `unmatched` — recorded, not
+   silently dropped.
+
+Every verdict carries its reason, and the database refuses an exclusion
+without one:
+
+```sql
+CHECK (inclusion <> 'EXCLUDED' OR exclusion_reason IS NOT NULL)
+```
+
+**Actual results**, re-run 2026-12-18 against the captured sitemaps:
+
+| | Count |
+|---|---|
+| Discovered | 3,403 |
+| Relevant | 828 |
+| Excluded | 2,575 |
+| Invalid / unparseable | 0 |
+
+| Exclusion class | Count | Why |
+|---|---|---|
+| blog | 2,063 | Opinion and marketing, not published policy |
+| marketing | 236 | Campaign, offer and event pages |
+| unmatched | 146 | Matched no priority category in the brief |
+| corporate | 78 | Investor relations, careers, press |
+| login-or-account | 31 | Login and customer-specific entry points |
+| interactive-tool | 11 | Calculators — the numbers live in JavaScript |
+| insurance-partner | 10 | Third-party products, not AU Bank terms |
+
+828 + 2,575 = 3,403. The inventory reconciles exactly; no URL is unaccounted
+for.
+
+> The relevant count moved from the previously recorded 825 to 828. Two
+> categories were added this phase — `digital-banking` and
+> `grievance-redressal`, both named in the crawl-priority brief and both
+> previously falling into `unmatched`. One URL moved the other way: see below.
+
+**A rule that did not mean what it said.** Unifying the rule set exposed a
+real miss. The offline script lower-cased a path before matching; the service
+did not. AU Bank's sitemap contains
+`/personal-banking/Future-Generali-Care-Plus`, and the `insurance-partner`
+exclusion is written lower case — so the service did not exclude it and
+classified a third-party insurance product as a relevant AU Bank account page.
+Case is now folded in both entry points, the two paths agree on all 3,403 URLs,
+and `tests/unit/test_url_discovery.py` pins it.
+
+### Crawl priority
+
+Priority is a 0–100 integer on each inventory row, lowest fetched first,
+assigned by category following the order the brief gives: product pages,
+accounts, deposits, loans, rates, fees, eligibility, cards, digital banking,
+FAQs, policies, support. A PDF is pulled slightly forward within its category,
+because rate cards and fee schedules are published as PDFs more often than as
+HTML.
+
+### PDF discovery
+
+**AU Bank's sitemap contains zero PDFs.** Verified: every one of the 3,403
+`<loc>` entries is an extensionless HTML path. The rate cards, fee schedules
+and policy documents that answer most questions are PDFs linked *from* product
+pages.
+
+So PDFs are found the only way they can be — by reading the pages that link
+them (`discovery/links.py`), during a crawl. Link extraction:
+
+- keeps only `http`/`https` (so `javascript:`, `data:` and `file:` can never
+  become a fetch target),
+- resolves relative links and discards fragments (`#tab-2` is the same
+  document),
+- restricts to the same registrable domain, so a crawl cannot follow a link
+  off-site and out of its allowlist,
+- drops anything matching the customer-specific patterns.
+
+**This means PDF discovery is blocked by the same 403 that blocks everything
+else.** Zero PDFs have been discovered, and the pipeline reports zero rather
+than a plan.
+
+---
+
+## 3. Crawling and ingestion
+
+One registered source at a time, through the existing `CrawlService`, which is
+unchanged by this phase. The refresh orchestrator (`ingestion/refresh.py`) sits
+above it and handles the batch.
+
+Per-source sequence: allowlist check → SSRF check → robots check → rate limiter
+→ fetch → extract → normalise → hash → compare → (if changed) new `PENDING`
+version → chunk → embed → promote to `ACTIVE`.
+
+Guarantees carried over from earlier phases and still enforced:
+
+- **Unchanged content creates nothing.** The hash is of normalised text, not
+  raw bytes, so a page carrying a timestamp does not look like a change every
+  night. No new version, no new document, no new embeddings.
+- **A failed version never replaces a good one.** A new version is `PENDING`
+  until extraction, chunking and embedding all succeed. The previous `ACTIVE`
+  version keeps serving throughout. Enforced by a partial unique index, not by
+  application code.
+- **Only approved sources are fetched.** Approval *and* the operator's
+  on-disk allowlist, two independent controls.
+
+### Pacing across workers
+
+The per-domain interval is **8 seconds** (`AURA_CRAWL_MIN_INTERVAL_SECONDS`),
+measured against the site: connections reset at 1–2s spacing.
+
+The original limiter was per-process, which is wrong once there is more than
+one worker — four workers each honouring 8 seconds locally produce a request
+every 2 seconds at the origin. `web/pacing.py` adds a Redis-backed limiter that
+holds the interval across the whole fleet using `SET key … NX PX`, which is
+atomic and has no read-then-write window.
+
+If Redis is unreachable it **falls back to the in-process limiter**, not to no
+limiter. Losing coordination should slow the crawl to the single-process
+guarantee, never remove its pacing.
+
+Enabled with `AURA_CRAWL_SHARED_PACING=true` (default).
+
+---
+
+## 4. The blocker: HTTP 403
+
+### What was measured
+
+Re-verified 2026-12-18 from this environment, through AUra's own fetcher with
+its own allowlist, robots and pacing in force:
+
+| Request | Result |
+|---|---|
+| `robots.txt` via AUra (httpx) | **200**, 6,458 bytes |
+| `robots.txt` via curl | **200** |
+| `/` via curl, AUraBot UA | **200**, 708,847 bytes |
+| `/interest-rates` via AUra | **403** |
+| `/service-fee` via AUra | **403** |
+| `/faq` via AUra | **403** |
+| `/sitemap.xml` via AUra | **403** |
+
+The 403 body is Cloudflare's **"Just a moment…"** managed-challenge
+interstitial. Response headers identify the edge: `server: cloudflare`,
+`cf-ray: a6bb50b74fc20d14-DEL` (Delhi).
+
+### What it is not
+
+- **Not robots.txt.** The site's own `robots.txt` returns 200 and *permits*
+  all three paths. AUra checked and was allowed before it was refused by the
+  origin.
+- **Not the User-Agent.** curl sends the identical `AUraBot/0.2` UA and gets
+  200.
+- **Not the headers.** httpx sending curl's exact `Accept: */*` still gets
+  403.
+- **Not rate limiting.** Requests were 8 seconds apart.
+- **Not AUra's own policy.** The allowlist and SSRF checks passed; these are
+  real responses from the origin.
+
+What remains is TLS/HTTP client fingerprinting at the edge: Python's
+ClientHello differs from curl's and from a browser's, and the WAF challenges
+it.
+
+### Why it is not worked around
+
+Passing a "Just a moment…" challenge means executing Cloudflare's bot-detection
+JavaScript, or presenting a TLS fingerprint that is not this client's. Both are
+bot-detection evasion. The site is refusing this client deliberately, and
+dressing AUra up as something else to overrule that is not a decision software
+should take on its own — least of all for a bank-facing product whose corpus
+needs to be defensible.
+
+A headless browser (`web_render_provider=playwright`) would very likely pass
+the challenge. It is deliberately left `disabled`.
+
+### What is needed
+
+One of:
+
+1. **Allowlist the crawler** — the right answer for an official challenge
+   entry. The exact request to send is in
+   [`docs/access-request.md`](access-request.md). It needs either the
+   `AUraBot/0.2` User-Agent allowlisted at the Cloudflare WAF, or the egress IP
+   of the deployment allowlisted.
+2. **A supplied corpus** — a data export or documents handed over directly.
+   The importer for this is built and tested (`scripts/import_corpus.py`,
+   `POST /api/v1/admin/sources/{id}/import`).
+3. **An authorised sandbox egress IP** on the allowlist, if the organisers
+   provide one.
+
+### AWS Mumbai sandbox
+
+Not attempted. No AWS credentials are configured in this environment
+(`AURA_AWS_*` is unset) and provisioning AWS is out of scope for this phase. If
+a sandbox is provided, the only change needed is deploying with the same
+configuration and giving the organisers the sandbox's egress IP for option 3
+above. Nothing in the pipeline is environment-specific.
+
+---
+
+## 5. Change detection
+
+`ingestion/changes.py` decides *what kind* of change a re-crawl found, after
+the content hash has already established *that* one occurred.
+
+The design constraint is that most changes do not matter. A categoriser that
+calls every edit a rate change produces a feed nobody reads, and the one night
+the savings rate actually moves, it is buried. So:
+
+> A change is `EDITORIAL` unless there is evidence for something stronger, and
+> the evidence is stored with the verdict.
+
+| Category | Evidence required |
+|---|---|
+| `RATE_CHANGED` | The set of percentages on the page changed |
+| `FEE_CHANGED` | A rupee amount changed **on a line about fees/charges** |
+| `EFFECTIVE_DATE_CHANGED` | A "w.e.f." / "with effect from" date changed |
+| `ELIGIBILITY_CHANGED` | Lines mentioning eligibility wording changed |
+| `TABLE_CHANGED` | The set of rendered table rows changed |
+| `NEW_PAGE` | No previous version exists |
+| `EDITORIAL` | Text differs, none of the above moved |
+
+Normalisation that prevents false positives: `7.5%` and `7.50%` are the same
+rate; `Rs. 250`, `₹250` and `INR 250` are the same amount; reflowed whitespace
+in a table is not a table change; an edited example loan amount on a page with
+no fee lines is not a fee change.
+
+Change records store numbers, dates and counts — **never page text**. The row
+points at two `source_versions` rows, so the evidence remains the version
+history itself. Records are append-only and are never pruned: the brief
+requires enough history to explain which source backed an answer.
+
+`affects_retrieval` is true only when the new version reached `ACTIVE`. A
+change detected on a version that failed to index changed the history but not
+the answers.
+
+---
+
+## 6. The 24-hour refresh
+
+### How it is guaranteed
+
+Celery beat runs `aura.schedule_due_refresh` every 15 minutes. That task does
+not fire a refresh on a timer — it *asks whether one is due*:
+
+```
+is the last SUCCEEDED/PARTIAL run older than crawl_default_frequency_hours?
+```
+
+Checking beats firing-on-schedule because a worker that was down at the
+appointed minute catches up on its next tick, and a clock change does not skip
+a day. A frequent tick does not increase crawl volume; the interval governs it.
+
+### Run states
+
+`refresh_runs` records every batch attempt.
+
+| Status | Meaning |
+|---|---|
+| `RUNNING` | In flight. **Not an outcome.** |
+| `SUCCEEDED` | Finished with no failures |
+| `PARTIAL` | Crawled and indexed real pages, and also had failures |
+| `FAILED` | Eligible URLs existed and none were crawled |
+| `INTERRUPTED` | The worker stopped heartbeating; reaped |
+
+`finish()` refuses to leave a run `RUNNING`, so there is no path by which an
+unfinished run reports completion. **The freshness clock reads only
+`SUCCEEDED` and `PARTIAL` runs**, so a night of failures never advances "last
+successful crawl".
+
+`PARTIAL` counts as successful on purpose: it did real work. Rounding it up
+would hide failures; rounding it down would stall the clock on a working
+corpus.
+
+### No duplicate runs
+
+The lock is a partial unique index, not an application check:
+
+```sql
+CREATE UNIQUE INDEX uq_refresh_runs_one_running
+    ON refresh_runs (owner_id) WHERE status = 'RUNNING';
+```
+
+`begin_run` does not check-then-insert — it inserts and lets PostgreSQL reject
+the loser. A check-then-insert has a window two workers can both pass through.
+
+### Recovery from a dead worker
+
+A run heartbeats every 10 URLs. `aura.reap_stalled_refreshes` runs every 5
+minutes and marks runs whose heartbeat is older than
+`AURA_CRAWL_RUN_STALE_AFTER_MINUTES` (default 60) as `INTERRUPTED`.
+
+Without it, a worker killed mid-refresh leaves a `RUNNING` row holding the lock
+and every later refresh is refused forever.
+
+The reaper can only move a run **out of** `RUNNING`. It cannot produce a
+success, so the worst a bug in it can do is release a lock early.
+
+### Retries
+
+Per-URL failures are counted on the inventory row. A URL that has failed 5
+times consecutively is skipped by the crawl queue, so one permanently dead link
+cannot consume every run's budget. It stays in the inventory with its reason
+and its HTTP status, and an operator makes it eligible again with
+**Retry eligible failures**. One success resets the counter.
+
+---
+
+## 7. Admin API
+
+All under `/api/v1/admin/crawl`, all behind `require_admin`.
+
+Administrator status is resolved from `settings.admin_subjects` — server
+configuration, not a database column and not a hardcoded identity. Becoming an
+administrator means editing the deployment and restarting it. Nothing a client
+sends can grant it.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/overview` | Headline figures, freshness, running run, breakdowns |
+| GET | `/inventory` | Paginated inventory; filters: `inclusion`, `category`, `content_kind`, `failed_only` |
+| GET | `/inventory/{id}` | One URL's full crawl status and history |
+| GET | `/runs` | Crawl-run history |
+| GET | `/runs/{id}` | One run in detail |
+| GET | `/changes` | Detected content changes |
+| POST | `/refresh` | Trigger a full or selected refresh |
+| POST | `/retry` | Reset failure counters |
+
+Unlike the approval queue in `admin.py`, these reads are **tenant-scoped**: an
+administrator sees their own corpus. The approval queue has to cross tenants to
+be useful; an inventory does not, and a cross-tenant one would be a way to
+enumerate another tenant's sources.
+
+Bounds: inventory pages cap at 200 rows, a refresh may name at most 500 URLs,
+and request bodies use `extra="forbid"` so a stray `owner_id` is a 422 rather
+than a silently ignored field.
+
+`POST /refresh` is asynchronous. It returns `dispatched: false` with a reason
+when the broker refuses the message — it never reports a refresh as started
+when none was. A refresh already in flight returns `already_running: true` with
+the run id rather than queueing a second.
+
+---
+
+## 8. Admin dashboard
+
+`/admin/crawl` in the existing React app. No second frontend.
+
+Reachable by URL only; it is an operator surface. The route existing grants
+nothing — every call behind it is refused by the API unless the caller's
+subject is in `admin_subjects`.
+
+Shows: last successful refresh, next scheduled refresh, current status, the
+five populations, PDFs discovered and indexed, failed and stale sources,
+exclusion breakdown, recent run history with per-run counts, and recent content
+changes. Actions: trigger full refresh, refresh selected URLs, retry eligible
+failures, inspect a row.
+
+**Every figure is a live query.** There is no hardcoded count, no placeholder
+total and no default. Before the first response the figures are `null` and the
+UI says "loading" — a zero would be indistinguishable from a real empty corpus.
+
+The inventory table is paginated at 25 rows; it is thousands of rows and
+rendering it whole would hang the browser long before the API noticed. A row
+with no approved source cannot be selected for a targeted refresh, because
+clicking it could not do anything.
+
+Run statuses are colour-coded so `running` and `interrupted` cannot be skimmed
+as `succeeded`.
+
+---
+
+## 9. Configuration
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AURA_CRAWL_USER_AGENT` | `AUraBot/0.2 (+https://www.au.bank.in; …)` | Identifies the crawler honestly |
+| `AURA_CRAWL_MIN_INTERVAL_SECONDS` | `2.0` (set to `8.0`) | Per-domain gap |
+| `AURA_CRAWL_SHARED_PACING` | `true` | Hold the interval across workers via Redis |
+| `AURA_CRAWL_RESPECT_ROBOTS` | `true` | Never disabled for AU Bank |
+| `AURA_CRAWL_ALLOWLIST_PATH` | `./config/approved_sources.yaml` | The operator's domain allowlist |
+| `AURA_CRAWL_SITEMAP_DIR` | `./var/discovery` | Captured sitemap XML |
+| `AURA_CRAWL_SITEMAP_ROOTS` | `https://www.au.bank.in/sitemap-index.xml` | Comma-separated roots |
+| `AURA_CRAWL_DEFAULT_FREQUENCY_HOURS` | `24` | The refresh interval |
+| `AURA_CRAWL_REFRESH_MAX_URLS` | `250` | URLs one run will attempt |
+| `AURA_CRAWL_RUN_STALE_AFTER_MINUTES` | `60` | When a silent run is reaped |
+| `AURA_ADMIN_SUBJECTS` | *(empty)* | `issuer\|subject`, comma-separated |
+
+---
+
+## 10. Running it locally
+
+```bash
+docker compose up -d postgres redis
+alembic upgrade head
+
+# API
+python -m uvicorn app.main:app --app-dir apps/api --port 8000
+
+# Worker and beat — the refresh will not run without both
+celery -A app.services.ingestion.jobs.celery_app:celery_app worker -l info
+celery -A app.services.ingestion.jobs.celery_app:celery_app beat   -l info
+```
+
+To become an administrator, add your `issuer|subject` to `AURA_ADMIN_SUBJECTS`
+and restart. Then open `/admin/crawl`.
+
+A refresh needs: an approved source, `crawl_enabled`, and the source's domain
+on the allowlist. Until all three hold, the inventory row shows "not approved"
+and is counted under **awaiting approval**, not under failures.
+
+---
+
+## 11. Operational recovery
+
+| Situation | What happens | What to do |
+|---|---|---|
+| Worker dies mid-refresh | Run stays `RUNNING` until reaped, then `INTERRUPTED` | Nothing; the reaper runs every 5 minutes. To force it, run `aura.reap_stalled_refreshes`. |
+| API restarts during a crawl | No effect. The crawl runs in a worker. | Nothing |
+| Redis goes away | Dispatch fails; `POST /refresh` returns `dispatched: false`. Pacing degrades to per-process. | Restore Redis; the next beat tick re-dispatches |
+| PostgreSQL goes away | The run fails and is recorded as `FAILED` | Restore; the freshness clock was not advanced |
+| Duplicate refresh requested | Refused with `already_running` and the run id | Wait |
+| A page extracts to nothing | That version is `FAILED`; the previous one keeps serving | Inspect the row; the reason is recorded |
+| One URL fails repeatedly | Skipped after 5 consecutive failures | **Retry eligible failures** once the cause is fixed |
+| Corpus looks stale | Check **last successful refresh**, not "last run" | A `FAILED` run never advances it |
+
+Recovery never produces duplicates: content is keyed by normalised hash, so a
+re-run of an interrupted refresh re-fetches pages but creates no second
+document for unchanged content.
+
+---
+
+## 12. Known limitations
+
+1. **No AU Bank content is held.** The 403 blocks everything. Sections 4 and
+   the access request are the path out.
+2. **PDF discovery is untested against real PDFs**, because it requires a
+   successful HTML crawl to find any. The link extractor and the PDF
+   extractor are both unit-tested; their *junction* is not exercised.
+3. **Sitemaps are read from a captured copy**, dated 2026-12-16, because
+   `sitemap.xml` is itself behind the 403. A refresh re-reads the file, not
+   the site.
+4. **Removed pages are not yet detected.** `REMOVED_PAGE` exists as a category
+   but nothing currently sets it; doing so needs a successful full crawl to
+   diff against.
+5. **Conflicting content across pages** is surfaced at answer time by the
+   existing conflict detection, not by the crawler.
+6. **The in-process pacing fallback is per-worker.** If Redis is down and four
+   workers crawl, the effective interval is 8s per worker, not fleet-wide.

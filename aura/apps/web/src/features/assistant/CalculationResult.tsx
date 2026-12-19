@@ -1,0 +1,134 @@
+import { Calculator, Landmark } from 'lucide-react'
+
+import type { CalculationInputs, EmiResult, FdResult } from '@/lib/api/assistantTypes'
+
+/**
+ * An EMI or FD calculation returned by the backend.
+ *
+ * ## Every number here is a string, and that is deliberate
+ *
+ * The backend computes with `Decimal` and serialises to a JSON string. These
+ * values are rendered exactly as received — not parsed, not re-rounded, not
+ * run through `toLocaleString`. Converting `"10746.95"` to a JavaScript number
+ * to format it would reintroduce binary floating point into a figure a user
+ * may act on, and the backend has already decided the precision.
+ *
+ * ## Why `inferred_fields` is shown
+ *
+ * The backend parses amounts out of free text ("EMI for 5 lakh at 10.5%").
+ * When it does, the user never explicitly confirmed those inputs — so the ones
+ * it inferred are marked, because a misparsed principal produces a confident
+ * and completely wrong instalment.
+ */
+export function CalculationResult({
+  emi,
+  fd,
+  inputs,
+}: {
+  emi: EmiResult | null
+  fd: FdResult | null
+  inputs: CalculationInputs | null
+}) {
+  if (!emi && !fd) return null
+
+  const inferred = new Set(inputs?.inferred_fields ?? [])
+
+  return (
+    <section className="rounded-xl border border-brand-200 bg-brand-50 p-4">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-brand-800">
+        {emi ? (
+          <Calculator className="h-4 w-4" aria-hidden="true" />
+        ) : (
+          <Landmark className="h-4 w-4" aria-hidden="true" />
+        )}
+        {emi ? 'Monthly instalment' : 'Maturity value'}
+      </h3>
+
+      {emi && (
+        <>
+          <Headline label="EMI per month" value={emi.monthly_emi} />
+          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
+            <Figure label="Principal" value={emi.principal} flagged={inferred.has('principal')} />
+            <Figure
+              label="Rate"
+              value={`${emi.annual_rate_percent}% p.a.`}
+              flagged={inferred.has('annual_rate_percent')}
+            />
+            <Figure
+              label="Tenure"
+              value={`${emi.tenure_months} months`}
+              flagged={inferred.has('tenure_months')}
+            />
+            <Figure label="Total repayment" value={emi.total_payment} />
+            <Figure label="Total interest" value={emi.total_interest} />
+          </dl>
+        </>
+      )}
+
+      {fd && (
+        <>
+          <Headline label="Maturity amount" value={fd.maturity_amount} />
+          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-3">
+            <Figure label="Principal" value={fd.principal} flagged={inferred.has('principal')} />
+            <Figure
+              label="Rate"
+              value={`${fd.annual_rate_percent}% p.a.`}
+              flagged={inferred.has('annual_rate_percent')}
+            />
+            <Figure
+              label="Tenure"
+              value={`${fd.tenure_months} months`}
+              flagged={inferred.has('tenure_months')}
+            />
+            <Figure label="Compounding" value={fd.compounding.replace(/_/g, ' ')} />
+            <Figure label="Interest earned" value={fd.interest_earned} />
+          </dl>
+        </>
+      )}
+
+      {inferred.size > 0 && (
+        <p className="mt-3 rounded-md bg-white/70 px-2.5 py-2 text-xs leading-5 text-ink-muted">
+          <span className="font-medium">Read from your question: </span>
+          {[...inferred].map((field) => field.replace(/_/g, ' ')).join(', ')}. Check these are
+          what you meant before relying on the result.
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Headline({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="mt-2.5">
+      <p className="text-xs text-ink-muted">{label}</p>
+      {/* `tabular-nums` keeps digits aligned; the string itself is untouched. */}
+      <p className="text-2xl font-semibold tabular-nums tracking-tight text-brand-800">
+        {value}
+      </p>
+    </div>
+  )
+}
+
+function Figure({
+  label,
+  value,
+  flagged = false,
+}: {
+  label: string
+  value: string
+  flagged?: boolean
+}) {
+  return (
+    <div>
+      <dt className="text-ink-subtle">
+        {label}
+        {flagged && (
+          <span className="ml-1 text-accent-ink" title="Inferred from your question">
+            *
+          </span>
+        )}
+      </dt>
+      <dd className="font-medium tabular-nums text-ink">{value}</dd>
+    </div>
+  )
+}

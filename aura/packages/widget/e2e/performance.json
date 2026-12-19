@@ -1,0 +1,33 @@
+{
+  "measuredAt": "2026-12-18T19:04:45.745Z",
+  "measurements": [
+    {
+      "name": "bundle",
+      "file": "dist/aura.js",
+      "bytes": 33221
+    },
+    {
+      "name": "load",
+      "domContentLoadedMs": 438,
+      "loadMs": 438,
+      "scriptFetchMs": 11,
+      "transferBytes": 33521
+    },
+    {
+      "name": "init",
+      "synchronousMs": 1.7
+    },
+    {
+      "name": "destroy",
+      "shadowNodesBefore": 46,
+      "documentNodesBefore": 29,
+      "documentNodesAfter": 28
+    },
+    {
+      "name": "slowNetwork",
+      "profile": "400kbps / 400ms RTT",
+      "launcherVisibleMs": 2835,
+      "answerMs": 2069
+    }
+  ]
+}

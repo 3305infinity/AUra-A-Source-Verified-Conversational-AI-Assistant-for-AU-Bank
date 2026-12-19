@@ -127,9 +127,17 @@ async def generate_answer(
             owner_id=user.id,
         )
     except RetrievalError as exc:
-        # Retrieval's embedding provider is down. Generic message: the
-        # exception text can name a model or a local path.
-        logger.warning("answer_retrieval_unavailable", error_type=type(exc).__name__)
+        # Retrieval's embedding provider is down. Generic message to the
+        # client: the exception text can name a model or a local path. The
+        # full detail belongs in the log, where it is the only thing that makes
+        # the outage diagnosable.
+        logger.warning(
+            "answer_retrieval_unavailable",
+            error_type=type(exc).__name__,
+            error=str(exc),
+            cause_type=type(exc.__cause__).__name__ if exc.__cause__ else None,
+            cause=str(exc.__cause__) if exc.__cause__ else None,
+        )
         raise ProviderUnavailableError(
             "Search is temporarily unavailable. Please try again shortly."
         ) from exc

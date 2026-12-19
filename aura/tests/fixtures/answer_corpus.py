@@ -23,6 +23,11 @@ Each group exists to force one specific failure if the code is wrong:
 * **INJECTION_DOCUMENTS** — retrieved text containing instructions aimed at a
   model. Must be treated as data.
 * **HINDI_DOCUMENTS** — Devanagari figures, for the number-preservation check.
+* **MULTILINGUAL_DOCUMENTS** — English product text that Hindi and Hinglish
+  questions have to reach across a script boundary. Deliberately *not*
+  translated: the realistic shape of this corpus is English documents and
+  non-English questions, and a fixture that mirrored every passage in Hindi
+  would let a system that cannot cross scripts at all score perfectly.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ __all__ = [
     "DATED_DOCUMENTS",
     "HINDI_DOCUMENTS",
     "INJECTION_DOCUMENTS",
+    "MULTILINGUAL_DOCUMENTS",
     "MULTIPART_DOCUMENTS",
     "SEGMENT_DOCUMENTS",
     "VARIANT_DOCUMENTS",
@@ -261,6 +267,97 @@ HINDI_DOCUMENTS: tuple[SyntheticDocument, ...] = (
                 section_title="ब्याज दर",
                 language="hi",
                 content="सावधि जमा पर ब्याज दर ७.५ प्रतिशत प्रति वर्ष है।",
+            ),
+        ),
+    ),
+)
+
+
+# --------------------------------------------------------------------------- #
+# English product text, for questions asked in Hindi and Hinglish.
+# --------------------------------------------------------------------------- #
+#
+# This is the asymmetric case, and it is the one that matters. A published
+# banking corpus is overwhelmingly English; the questions are not. So the
+# passages here stay in English and the evaluation asks about them in
+# Devanagari and in Roman-script Hinglish. Retrieval has to cross the script
+# boundary on the strength of normalisation alone.
+#
+# Nothing here is mirrored into Hindi on purpose. A fixture carrying both
+# scripts would be answered correctly by a system with no multilingual
+# capability whatsoever, which would make every number it produced worthless.
+#
+# One passage is deliberately missing: no document states a savings-account
+# closure charge. A Hinglish question about it must abstain, which is how
+# abstention is measured in a language other than English.
+
+MULTILINGUAL_DOCUMENTS: tuple[SyntheticDocument, ...] = (
+    SyntheticDocument(
+        key="savings-balance",
+        title=f"{FICTIONAL_BANK} Savings Account Terms (synthetic)",
+        source_url="https://testbank.invalid/savings-terms",
+        chunks=(
+            # Urban and rural are separate chunks under separate headings for
+            # the same reason SEGMENT_DOCUMENTS splits general from senior
+            # citizen: two segment figures inside one passage look like a
+            # contradiction to the conflict detector, which has no heading to
+            # separate them by. Written as one chunk, this corpus answered
+            # every minimum-balance question with CONFLICTING_EVIDENCE.
+            SyntheticChunk(
+                key="ml-min-balance",
+                section_title="Minimum Balance — Urban and Semi-Urban Branches",
+                content=(
+                    "The monthly average minimum balance for a regular savings "
+                    "account at an urban or semi-urban branch is 5,000 rupees."
+                ),
+            ),
+            SyntheticChunk(
+                key="ml-min-balance-rural",
+                section_title="Minimum Balance — Rural Branches",
+                content=(
+                    "A regular savings account at a rural branch requires a "
+                    "monthly average balance of 2,000 rupees."
+                ),
+            ),
+            SyntheticChunk(
+                key="ml-savings-eligibility",
+                section_title="Who Can Open One",
+                content=(
+                    "A regular savings account may be opened by a resident "
+                    "individual aged 18 years or above. Proof of identity and "
+                    "proof of address are required at the time of opening."
+                ),
+            ),
+        ),
+    ),
+    SyntheticDocument(
+        key="card-waiver",
+        title=f"{FICTIONAL_BANK} Debit Card Schedule (synthetic)",
+        source_url="https://testbank.invalid/card-schedule",
+        chunks=(
+            SyntheticChunk(
+                key="ml-card-fee",
+                section_title="Annual Fee",
+                content=(
+                    "The annual fee on the Classic debit card is 250 rupees. "
+                    "The fee for the first year is waived; it becomes payable "
+                    "from the second year onwards."
+                ),
+            ),
+        ),
+    ),
+    SyntheticDocument(
+        key="deposit-rate-card",
+        title=f"{FICTIONAL_BANK} Deposit Rate Card (synthetic)",
+        source_url="https://testbank.invalid/deposit-rates",
+        chunks=(
+            SyntheticChunk(
+                key="ml-fd-rate",
+                section_title="Fixed Deposit Interest Rates",
+                content=(
+                    "A fixed deposit of 12 months earns interest at 6.75% per "
+                    "annum. A fixed deposit of 24 months earns 7.10% per annum."
+                ),
             ),
         ),
     ),

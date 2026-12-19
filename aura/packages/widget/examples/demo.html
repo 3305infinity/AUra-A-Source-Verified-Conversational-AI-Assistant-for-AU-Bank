@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AUra widget — local demo</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        padding: 2.5rem 1.5rem;
+        background: #fafafa;
+        color: #18181b;
+        line-height: 1.6;
+      }
+      main { max-width: 44rem; margin: 0 auto; }
+      .warning {
+        border-left: 4px solid #b45309;
+        background: #fffbeb;
+        padding: 0.9rem 1.1rem;
+        margin: 1.5rem 0;
+        border-radius: 0 8px 8px 0;
+      }
+      code { background: #f4f4f5; padding: 0.1rem 0.35rem; border-radius: 4px; }
+      h1 { margin-bottom: 0.2rem; }
+      .sub { color: #52525b; margin-top: 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>AUra widget — local demo</h1>
+      <p class="sub">Running against the real API on <code>localhost:8001</code>.</p>
+
+      <div class="warning">
+        <strong>These answers are not AU Bank facts.</strong>
+        This demo is backed by a synthetic corpus describing a bank that does
+        not exist. It demonstrates that retrieval, grounding, citation and
+        abstention work end to end. No real AU Bank document has been indexed
+        — the crawler is blocked by a WAF, and that is recorded in
+        <code>docs/corpus.md</code>.
+      </div>
+
+      <p>Try these, and watch what changes:</p>
+      <ul>
+        <li><em>What is the annual fee?</em> — a grounded answer with a citation.</li>
+        <li><em>What is my account balance?</em> — refused before retrieval runs.</li>
+        <li><em>Debit card ki annual fees kya hai?</em> — answered in Hinglish.</li>
+        <li><em>What is the capital of France?</em> — declined as out of scope.</li>
+        <li><em>My OTP is 123456</em> — refused, and the OTP is never stored.</li>
+      </ul>
+
+      <p>
+        The launcher is in the bottom-right corner. Everything it renders lives
+        inside a shadow root, so nothing on this page can style it and it
+        cannot style anything here.
+      </p>
+    </main>
+
+    <script
+      src="../dist/aura.js"
+      data-aura-widget="SVYdWCOziHqcwQjIARAfAJIfR-te30N4"
+      data-aura-api="http://localhost:8001"
+    ></script>
+  </body>
+</html>

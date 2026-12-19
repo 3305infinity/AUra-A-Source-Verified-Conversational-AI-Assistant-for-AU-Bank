@@ -54,7 +54,7 @@ def build_registry(
 
     return ExtractorRegistry(
         [
-            PDFExtractor(ocr_provider),
+            PDFExtractor(ocr_provider, max_pages=settings.pdf_max_pages),
             TextExtractor(),
             CSVExtractor(),
             HTMLDocumentExtractor(),

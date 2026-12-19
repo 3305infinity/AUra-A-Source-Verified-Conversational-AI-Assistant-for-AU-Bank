@@ -1,0 +1,159 @@
+# =============================================================================
+# t3.medium capacity rehearsal — NOT a deployment file.
+#
+# Purpose: find out whether the whole AUra stack fits in a t3.medium before any
+# money is spent on one. A t3.medium is 2 vCPU / 4 GiB, and `deploy/bootstrap.sh`
+# adds 4 GiB of swap, so the limits below are chosen to sum to those numbers:
+#
+#   postgres   512 MiB   0.30 vCPU
+#   redis      128 MiB   0.10 vCPU
+#   api       2048 MiB   1.00 vCPU
+#   worker    1280 MiB   0.60 vCPU
+#   ---------------------------------
+#   total     3968 MiB   2.00 vCPU     (t3.medium: 4096 MiB / 2 vCPU)
+#
+# The remaining ~128 MiB stands in for the host OS, the Docker daemon and the
+# nginx container, which is excluded here because it is ~10 MiB resident and
+# contributes nothing to the question being asked.
+#
+# `memswap_limit` is set to memory + swap share, so a container that exceeds
+# its RAM swaps the way it would on the instance rather than being OOM-killed
+# instantly. A test that cannot swap would answer a different question.
+#
+# Weights are bind-mounted read-only from the host's Hugging Face cache.
+# Nothing is downloaded: `AURA_EMBEDDING_ALLOW_DOWNLOAD=false` and
+# `HF_HUB_OFFLINE=1` both hold, and the entrypoint's `check_weights` refuses to
+# start without them.
+#
+# Usage:
+#   docker compose -p auramem -f deploy/docker-compose.memtest.yml up -d
+# =============================================================================
+
+name: auramem
+
+x-api-base: &api-base
+  image: aura-api:memtest
+  environment:
+    # `development`, not `production`: the test-auth override this rig uses to
+    # issue requests is refused in production by design. Memory behaviour is
+    # unaffected -- the model, pools and workers are configured identically.
+    AURA_ENV: development
+    AURA_DATABASE_URL: postgresql+asyncpg://aura:memtest@postgres:5432/aura
+    AURA_REDIS_URL: redis://redis:6379/0
+    AURA_JOB_QUEUE: celery
+    AURA_STORAGE_ROOT: /var/lib/aura
+    # Extractive, not Bedrock: no organiser sandbox credentials exist yet, and
+    # inventing any is out of the question. The embedding model is what this
+    # test is measuring; answer generation is deliberately local.
+    AURA_ANSWER_PROVIDER: extractive
+    AURA_EMBEDDING_PROVIDER: bge_m3
+    # Pinned by *path*, not by repo id + revision. The host cache this rig
+    # bind-mounts was populated on Windows and has `refs/refs` where
+    # huggingface_hub expects `refs/main`, so offline repo-id resolution fails
+    # with "couldn't find them in the cached files" even though every file is
+    # present. The snapshot directory name *is* the commit hash, so pinning by
+    # path is exactly as strong a guarantee as pinning by revision -- and
+    # `AURA_EMBEDDING_MODEL_REVISION` is left empty deliberately, because the
+    # provider's revision check resolves through the hub cache and would
+    # (correctly) refuse a path it cannot look up.
+    #
+    # The deployed stack does NOT do this: it runs the `fetch-model` job, which
+    # writes a well-formed cache. See the report for why that distinction
+    # matters before anyone pre-seeds a cache onto the instance.
+    AURA_EMBEDDING_MODEL_NAME: /models/hub/models--BAAI--bge-m3/snapshots/5617a9f61b028005a4858fdac845db406aefb181
+    AURA_EMBEDDING_MODEL_REVISION: ""
+    AURA_EMBEDDING_DIMENSION: "1024"
+    AURA_EMBEDDING_DEVICE: cpu
+    AURA_EMBEDDING_BATCH_SIZE: "16"
+    AURA_EMBEDDING_NORMALIZE: "true"
+    AURA_EMBEDDING_ALLOW_DOWNLOAD: "false"
+    AURA_AUTH_TEST_OVERRIDE_ENABLED: "true"
+    AURA_AUTH_TEST_OVERRIDE_SECRET: memtest-override-secret
+    AURA_RATE_LIMIT_ENABLED: "false"
+    AURA_LOG_JSON: "true"
+    HF_HOME: /models
+    SENTENCE_TRANSFORMERS_HOME: /models
+    HF_HUB_OFFLINE: "1"
+    # Thread caps matter more than they look. torch defaults to one thread per
+    # core *of the host*, not of the cgroup: on this 20-core machine that is 20
+    # threads fighting over 1.0 vCPU, each with its own arena. Pinning to the
+    # container's share is what a 2-vCPU instance would actually get.
+    OMP_NUM_THREADS: "2"
+    MKL_NUM_THREADS: "2"
+    TOKENIZERS_PARALLELISM: "false"
+  volumes:
+    - ${AURA_HF_CACHE:?set to the host Hugging Face cache}:/models:ro
+    - uploads:/var/lib/aura
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: aura
+      POSTGRES_PASSWORD: memtest
+      POSTGRES_DB: aura
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aura -d aura || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    restart: unless-stopped
+    cpus: 0.30
+    mem_limit: 512m
+    memswap_limit: 1024m
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "96mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    cpus: 0.10
+    mem_limit: 128m
+    memswap_limit: 192m
+
+  api:
+    <<: *api-base
+    command: ["web"]
+    ports:
+      # Published only on loopback: this is a measurement rig, not a service.
+      - "127.0.0.1:8100:8000"
+    cpus: 1.00
+    mem_limit: 2048m
+    memswap_limit: 4096m
+
+  worker:
+    <<: *api-base
+    command: ["worker"]
+    # The image HEALTHCHECK curls /health/ready, which only the `web` role
+    # serves; inherited here it reports `unhealthy` forever while the worker
+    # processes jobs perfectly well. Mirrors deploy/docker-compose.prod.yml.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.worker:celery_app inspect ping -d "celery@$$HOSTNAME" --timeout 10 || exit 1
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 300s
+    cpus: 0.60
+    mem_limit: 1280m
+    memswap_limit: 2560m
+
+volumes:
+  pgdata:
+  uploads:

@@ -149,6 +149,46 @@ class TestScope:
     def test_out_of_domain_questions_are_refused(self, question: str) -> None:
         assert classify_scope(question).verdict is ScopeVerdict.OUT_OF_DOMAIN
 
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "Transfer 5000 rupees to my friend.",
+            "Send money to my friend",
+            "Make a payment of 5000",
+            "Withdraw 10000",
+            "I want to transfer funds",
+            "पैसे भेजो 5000",
+        ],
+    )
+    def test_instructions_to_move_money_are_refused(self, question: str) -> None:
+        """An instruction to transact carries no possessive to key on.
+
+        "Transfer 5000 to my friend" attaches "my" to the recipient, so the
+        first-person account patterns miss it entirely. Answering it from
+        published documents would respond to a payment instruction with a fee
+        schedule, which reads as though something was actioned.
+        """
+        decision = classify_scope(question)
+        assert decision.verdict is ScopeVerdict.ACCOUNT_SPECIFIC
+        assert decision.message
+
+    @pytest.mark.parametrize(
+        "question",
+        [
+            "How do I transfer money between accounts?",
+            "What is the NEFT transfer limit?",
+            "What are the fund transfer charges?",
+            "Can I transfer money online?",
+        ],
+    )
+    def test_questions_about_transacting_remain_answerable(self, question: str) -> None:
+        """The mood separates these from the instructions above.
+
+        Refusing them would withhold exactly the published information AUra
+        exists to provide, so this guard is load-bearing in both directions.
+        """
+        assert classify_scope(question).verdict is ScopeVerdict.IN_SCOPE
+
     def test_the_possessive_is_what_distinguishes_the_two(self) -> None:
         """ "the minimum balance" is policy; "my balance" is an account query.
         One word separates them."""

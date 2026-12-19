@@ -96,9 +96,7 @@ def upgrade() -> None:
         "sources",
         sa.Column("last_successful_crawl_at", sa.DateTime(timezone=True), nullable=True),
     )
-    op.add_column(
-        "sources", sa.Column("current_content_hash", sa.String(length=64), nullable=True)
-    )
+    op.add_column("sources", sa.Column("current_content_hash", sa.String(length=64), nullable=True))
     op.add_column("sources", sa.Column("current_version_number", sa.Integer(), nullable=True))
 
     # Server defaults were only needed to populate existing rows. Dropping them
@@ -194,9 +192,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint("id", "owner_id", name="uq_source_versions_id_owner"),
-        sa.UniqueConstraint(
-            "source_id", "version_number", name="uq_source_versions_source_number"
-        ),
+        sa.UniqueConstraint("source_id", "version_number", name="uq_source_versions_source_number"),
         sa.CheckConstraint("version_number >= 1", name="ck_source_versions_number_positive"),
         sa.CheckConstraint("length(content_hash) = 64", name="ck_source_versions_hash_sha256"),
     )
@@ -327,9 +323,7 @@ def upgrade() -> None:
     op.create_index("ix_ingestion_jobs_owner_status", "ingestion_jobs", ["owner_id", "status"])
     op.create_index("ix_ingestion_jobs_document_id", "ingestion_jobs", ["document_id"])
     op.create_index("ix_ingestion_jobs_source_id", "ingestion_jobs", ["source_id"])
-    op.create_index(
-        "ix_ingestion_jobs_status_retry", "ingestion_jobs", ["status", "next_retry_at"]
-    )
+    op.create_index("ix_ingestion_jobs_status_retry", "ingestion_jobs", ["status", "next_retry_at"])
 
     # ---------------------------------------------------------------- #
     # processing_errors

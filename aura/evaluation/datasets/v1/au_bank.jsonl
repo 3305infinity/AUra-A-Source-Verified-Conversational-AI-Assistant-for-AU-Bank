@@ -1,0 +1,25 @@
+// Examples scored against real, authorised AU Bank documents.
+//
+// THIS FILE IS DELIBERATELY EMPTY.
+//
+// It is not a placeholder that someone forgot to fill. No authorised AU Bank
+// corpus has been ingested: every crawl attempt returns HTTP 403 from the
+// bank's WAF, and evading that is explicitly out of bounds. The indexed
+// corpus holds zero AU Bank documents, zero source versions and zero
+// successful crawls — inspected directly in PostgreSQL, not inferred from a
+// sitemap. See docs/corpus.md.
+//
+// The file exists so that the absence is visible in the dataset itself and in
+// every report generated from it, rather than being something a reader has to
+// notice is missing. The runner prints "au_bank: 0 examples (NOT RUN)".
+//
+// WHEN AUTHORISED CONTENT ARRIVES
+// Examples go here only when all of the following hold:
+//   1. The document was obtained through an authorised channel.
+//   2. The expected facts were verified against that document by a person who
+//      read it, not derived from what AUra answered.
+//   3. The source version id is recorded, so a later re-crawl that changes
+//      the terms invalidates the example instead of silently re-scoring it.
+//
+// Results from this file are the ONLY results that may be described as AU
+// Bank answer accuracy. They are never averaged with the other two files.

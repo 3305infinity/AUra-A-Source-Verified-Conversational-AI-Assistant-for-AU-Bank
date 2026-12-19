@@ -1,0 +1,203 @@
+# =============================================================================
+# The deployed stack: one instance, five containers.
+#
+# This is not the development compose file. The differences that matter:
+#
+#   * Nothing but the proxy publishes a port to the host, and the proxy binds
+#     only to the private interface. Postgres and Redis are reachable on the
+#     compose network and nowhere else, so the instance's security group is not
+#     the only thing standing between the internet and the database.
+#   * Credentials come from the environment, which on the instance is written
+#     from SSM Parameter Store at boot and never committed.
+#   * Every service has a memory limit. The embedding model is multi-gigabyte
+#     resident; without limits a Celery task can take the whole instance down
+#     and the API with it.
+#   * Restart policy is `unless-stopped`, so an operator stopping something to
+#     diagnose it does not find it restarted underneath them.
+#
+# Usage:
+#   docker compose -f deploy/docker-compose.prod.yml --env-file /etc/aura/.env up -d
+# =============================================================================
+
+name: aura
+
+x-api-base: &api-base
+  image: ${AURA_IMAGE:-aura-api:latest}
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+  env_file: [/etc/aura/.env]
+  environment:
+    AURA_DATABASE_URL: postgresql+asyncpg://aura:${POSTGRES_PASSWORD:?}@postgres:5432/aura
+    AURA_REDIS_URL: redis://redis:6379/0
+    HF_HOME: /models
+    SENTENCE_TRANSFORMERS_HOME: /models
+  volumes:
+    # Weights outlive the container and the image. A redeploy must not cost a
+    # 2.2 GB download.
+    - models:/models
+    - uploads:/var/lib/aura
+  depends_on:
+    postgres: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+  logging:
+    driver: awslogs
+    options:
+      awslogs-region: ${AWS_REGION:-ap-south-1}
+      awslogs-group: /aura/app
+      awslogs-create-group: "true"
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: aura
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in /etc/aura/.env}
+      POSTGRES_DB: aura
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../scripts/init-db.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    # No `ports:`. Deliberate. The database is reachable only on the compose
+    # network; there is no path to it from outside the instance at all.
+    healthcheck:
+      test: ["CMD-SHELL", "psql -U aura -d aura -c 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {memory: 768M}
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 192mb
+      # `noeviction` makes a full broker reject new work loudly. An eviction
+      # policy would silently discard queued ingestion jobs instead.
+      - --maxmemory-policy
+      - noeviction
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {memory: 256M}
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+
+  api:
+    <<: *api-base
+    command: ["web"]
+    expose: ["8000"]
+    deploy:
+      resources:
+        limits: {memory: 3G}
+
+  worker:
+    <<: *api-base
+    command: ["worker"]
+    # The image's HEALTHCHECK curls /health/ready, which only the `web` role
+    # serves. Inherited here it fails forever: the worker shows `unhealthy`
+    # even while it is processing jobs normally, which trains an operator to
+    # ignore the one column that would show a real failure, and starves any
+    # `depends_on: {condition: service_healthy}` that names it.
+    # `inspect ping` asks the running worker over the broker, which is what
+    # "this worker is alive and consuming" actually means.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - celery -A app.worker:celery_app inspect ping -d "celery@$$HOSTNAME" --timeout 10 || exit 1
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 300s
+    deploy:
+      resources:
+        # Lower than the API on purpose. Serving a question must not lose to
+        # an ingestion job for memory.
+        limits: {memory: 2G}
+
+  beat:
+    <<: *api-base
+    command: ["beat"]
+    # Disabled rather than replaced. Beat is a scheduler: it answers no HTTP
+    # and no `inspect ping`, so every check that exists would be a false
+    # negative. Its failure mode is "the schedule stopped firing", which the
+    # CloudWatch alarms in docs/deployment.md cover and a container probe
+    # cannot.
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits: {memory: 256M}
+
+  # One-shot. `docker compose run --rm fetch-model`.
+  fetch-model:
+    <<: *api-base
+    command: ["fetch-model"]
+    restart: "no"
+    profiles: [tools]
+    deploy:
+      resources:
+        limits: {memory: 3G}
+
+  proxy:
+    image: nginx:1.27-alpine
+    environment:
+      # The origin's shared secret with CloudFront. `:?` and not a default on
+      # purpose: an unset value renders the map key as `""`, which a request
+      # carrying no header matches, and the proxy would come up accepting the
+      # whole internet. Refusing to start is the correct failure.
+      AURA_EDGE_SECRET: ${AURA_EDGE_SECRET:?set in /etc/aura/.env -- openssl rand -hex 32}
+      # The nginx image renders /etc/nginx/templates/*.template with envsubst
+      # before starting. The filter keeps substitution to AURA_* names so that
+      # nginx's own $host, $uri and $status are left alone.
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/templates
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+      NGINX_ENVSUBST_FILTER: "^AURA_"
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/nginx.conf.template:ro
+      - web:/srv/web:ro
+    ports:
+      # Bound to all interfaces because CloudFront connects from outside the
+      # instance. The security group is what restricts that to CloudFront's
+      # origin-facing prefix list -- see docs/deployment.md, which also
+      # records why the edge-to-origin hop is plaintext and what that costs.
+      - "80:80"
+    depends_on: [api]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits: {memory: 128M}
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-ap-south-1}
+        awslogs-group: /aura/proxy
+        awslogs-create-group: "true"
+
+volumes:
+  pgdata:
+  redisdata:
+  models:
+  uploads:
+  # The built frontend and widget, written by deploy/release.sh before the
+  # proxy starts. A named volume rather than a bind mount so the contents
+  # survive a `docker compose down` of the stack.
+  web:

@@ -149,6 +149,45 @@ async def get_identity(
     return await verifier.verify(token)
 
 
+#: Issuer of the synthetic users created for anonymous widget sessions.
+#: Duplicated from `services/widget/tokens.py` as a plain constant rather than
+#: imported, because importing it here would make `dependencies/auth.py` --
+#: which every route depends on -- import the widget package. The two are
+#: pinned together by `test_widget_security.py`.
+_WIDGET_IDENTITY_ISSUER = "aura:widget-session"
+
+
+def reject_widget_identity(identity: AuthenticatedIdentity) -> None:
+    """Refuse an anonymous widget identity on a first-party route.
+
+    What actually keeps widget sessions out of the first-party API today is
+    simpler than this function: `get_identity` only ever verifies Clerk tokens,
+    so a widget session token presented to `/api/v1/conversations` is not
+    rejected *as a widget token* -- it fails as a malformed Clerk token, which
+    is the correct outcome by a less interesting route.
+
+    This check exists for the two cases that bypass that:
+
+    1. **A future change.** The obvious way to let the widget reuse
+       first-party routes is to teach `get_identity` about widget tokens. That
+       change would silently open every route in the application. With this
+       check in place it opens none of them, and whoever wants one opened has
+       to delete a named function to do it.
+    2. **The test override.** `x-aura-test-issuer` sets an issuer verbatim, so
+       without this check a test could mint a first-party identity in the
+       widget's issuer namespace and collide with a real session's synthetic
+       user.
+
+    401 rather than 403: the token is not an acceptable credential *for this
+    route*, and "forbidden" would confirm it was at least recognised.
+    """
+    if identity.issuer == _WIDGET_IDENTITY_ISSUER:
+        logger.warning("widget_identity_rejected_on_first_party_route")
+        raise AuthenticationError(
+            "Authentication token is invalid.", code=ErrorCode.AUTH_INVALID_TOKEN
+        )
+
+
 async def get_current_user(
     identity: Annotated[AuthenticatedIdentity, Depends(get_identity)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -159,6 +198,7 @@ async def get_current_user(
     handles the concurrent-first-request race by catching the unique-violation
     and re-reading.
     """
+    reject_widget_identity(identity)
     repo = UserRepository(session)
     user = await repo.get_or_create(identity.issuer, identity.subject)
     await session.commit()

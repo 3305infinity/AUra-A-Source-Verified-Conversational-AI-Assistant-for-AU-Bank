@@ -21,6 +21,8 @@ import pytest
 
 from app.db.models import ApprovalStatus, VersionStatus
 from app.services.answers.base import AnswerState, DraftClaim, Language
+from app.services.answers.language import detect_language
+from app.services.answers.messages import MessageKey, for_language
 from app.services.answers.providers.extractive import ExtractiveAnswerProvider
 from app.services.answers.providers.mock import (
     MockAnswerProvider,
@@ -37,6 +39,7 @@ from tests.fixtures.answer_corpus import (
     DATED_DOCUMENTS,
     HINDI_DOCUMENTS,
     INJECTION_DOCUMENTS,
+    MULTILINGUAL_DOCUMENTS,
     MULTIPART_DOCUMENTS,
     SEGMENT_DOCUMENTS,
     VARIANT_DOCUMENTS,
@@ -777,3 +780,182 @@ class TestLanguage:
             return {c.chunk_id for claim in result.answer.claims for c in claim.citations}
 
         assert chunk_ids(english) == chunk_ids(hindi)
+
+
+# --------------------------------------------------------------------------- #
+# Crossing the script boundary
+# --------------------------------------------------------------------------- #
+
+
+class TestNonEnglishQuestionsReachEnglishEvidence:
+    """The realistic shape of this corpus: English documents, Hindi questions.
+
+    `MULTILINGUAL_DOCUMENTS` is deliberately *not* mirrored into Hindi. A
+    fixture carrying both scripts would be answered perfectly by a system with
+    no cross-script capability at all, which would make every figure measured
+    against it worthless.
+
+    Normalisation runs inside `AnswerService` rather than only in
+    `AssistantService` precisely so these pass through `/v1/answers` too — the
+    same reasoning as the credential check, which is duplicated for the same
+    reason. These tests are what stops that moving back up a layer.
+    """
+
+    async def test_a_devanagari_question_finds_an_english_passage(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "बचत खाते में न्यूनतम बैलेंस कितना होना चाहिए?", corpus.owner.id)
+
+        assert result.answer.state is AnswerState.ANSWERED
+        # The figure is quoted from the English document, unchanged.
+        assert "5,000" in result.answer.text
+
+    async def test_a_hinglish_question_finds_an_english_passage(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "Mujhe FD ke interest rates batao.", corpus.owner.id)
+
+        assert result.answer.state is AnswerState.ANSWERED
+        assert "6.75" in result.answer.text
+
+    async def test_the_answer_says_it_is_not_in_the_question_s_language(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        """An English answer must not ship under a `language=hi` label alone.
+
+        The extractive provider cannot translate. Saying so converts a silent
+        mismatch into a stated limitation — and the sentence that says it is
+        itself in Hindi, because a caveat in the wrong language reads as a
+        second malfunction.
+        """
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "बचत खाते में न्यूनतम बैलेंस कितना होना चाहिए?", corpus.owner.id)
+
+        expected = for_language(MessageKey.EVIDENCE_LANGUAGE_DIFFERS, Language.HINDI)
+        assert expected in result.answer.limitations
+
+    async def test_an_english_answer_carries_no_such_caveat(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(
+            service, "What is the minimum balance for a savings account?", corpus.owner.id
+        )
+
+        english_caveat = for_language(MessageKey.EVIDENCE_LANGUAGE_DIFFERS, Language.ENGLISH)
+        assert english_caveat not in result.answer.limitations
+
+    async def test_every_system_authored_sentence_is_in_the_question_s_language(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        """Limitations are AUra's own words, so they get localised.
+
+        Claims are exempt and must stay exactly as the document wrote them —
+        that is the one thing this system must never do to a source sentence.
+        """
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "Debit card ki annual fees kya hai?", corpus.owner.id)
+
+        assert result.answer.limitations
+        for limitation in result.answer.limitations:
+            assert detect_language(limitation) is Language.HINGLISH, limitation
+
+    async def test_a_hinglish_question_still_abstains_when_nothing_matches(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        """Normalisation must not turn abstention into a confident answer.
+
+        Appending English anchors makes retrieval possible; it must not make
+        it indiscriminate. This corpus holds no locker document at all.
+        """
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "Locker ka kiraya kitna hai?", corpus.owner.id)
+
+        assert result.answer.state is AnswerState.INSUFFICIENT_EVIDENCE
+        assert not result.answer.claims
+
+    async def test_a_hinglish_retrieval_abstention_is_written_in_hinglish(  # type: ignore[no-untyped-def]
+        self, db_session, test_settings
+    ) -> None:
+        """Found by the evaluation run, not by reading the code.
+
+        When retrieval abstains, the answer layer used to show the retrieval
+        diagnostic verbatim: English prose about similarity thresholds, shown
+        to a user who had just asked in Hinglish. Saying "I do not know" is the
+        single most important sentence this system produces, and it has to be
+        said in the language the question was asked in.
+
+        This test deliberately does not use `answer_settings`: the similarity
+        floor is what makes retrieval abstain, and that floor is the thing
+        under test here.
+        """
+        settings = test_settings.model_copy(update={"answer_provider": "extractive"})
+        corpus = await load_synthetic_corpus(
+            db_session, settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, settings)
+
+        result = await ask(service, "Locker ka kiraya kitna hai?", corpus.owner.id)
+
+        assert result.retrieval.assessment.should_abstain
+        assert result.answer.state is AnswerState.INSUFFICIENT_EVIDENCE
+        assert detect_language(result.answer.text) is Language.HINGLISH
+        # The operator diagnostic is still produced; it is just no longer the
+        # sentence the user reads.
+        assert result.answer.text != result.retrieval.assessment.explanation
+
+    async def test_a_devanagari_retrieval_abstention_is_written_in_devanagari(  # type: ignore[no-untyped-def]
+        self, db_session, test_settings
+    ) -> None:
+        settings = test_settings.model_copy(update={"answer_provider": "extractive"})
+        corpus = await load_synthetic_corpus(
+            db_session, settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, settings)
+
+        result = await ask(service, "लॉकर का किराया कितना है?", corpus.owner.id)
+
+        assert result.retrieval.assessment.should_abstain
+        assert result.answer.state is AnswerState.INSUFFICIENT_EVIDENCE
+        assert detect_language(result.answer.text) is Language.HINDI
+
+    async def test_an_account_question_in_devanagari_is_refused_before_retrieval(  # type: ignore[no-untyped-def]
+        self, db_session, extractive_settings
+    ) -> None:
+        """Scope reads the user's own words, never the augmented form."""
+        corpus = await load_synthetic_corpus(
+            db_session, extractive_settings, subject=OWNER, documents=MULTILINGUAL_DOCUMENTS
+        )
+        service = await build_service(db_session, extractive_settings)
+
+        result = await ask(service, "मेरे खाते में कितना बैलेंस है?", corpus.owner.id)
+
+        assert result.answer.state is AnswerState.OUT_OF_SCOPE
+        assert not result.retrieval.evidence
+        assert detect_language(result.answer.text) is Language.HINDI

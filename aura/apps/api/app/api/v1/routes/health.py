@@ -5,26 +5,51 @@ alive — the service reported healthy while completely unable to serve queries.
 Liveness and readiness are split here:
 
 * `/health/live` — the process is running. Never touches a dependency, so a
-  database blip cannot cause an orchestrator to kill healthy containers.
-* `/health/ready` — the process can serve traffic. Verifies the database *and*
-  pgvector, and reports provider availability.
+  database blip cannot cause an orchestrator to kill healthy containers, and a
+  model that will not load cannot cause a restart loop that reloads the same
+  missing file forever.
+* `/health/ready` — the process can actually serve traffic. Every *required*
+  dependency is exercised, not described: a statement runs against the
+  database, the schema version is compared with the migrations in this build,
+  Redis is pinged when the configuration needs it, and the embedding provider
+  runs a real inference.
 
-Neither leaks connection strings, credentials or stack traces. On failure the
-response says which component is down and nothing more.
+The embedding check used to be `{"provider": settings.embedding_provider}` —
+a string copied out of the configuration. A process with a missing model file
+or a failed `torch` import reported exactly the same thing as a healthy one.
+See `app/services/health/probes.py` for the caching that makes a real check
+affordable.
+
+**Dependency policy.** Required: database, pgvector, migrations, embeddings.
+Required *conditionally*: Redis, when `job_queue='celery'` or
+`rate_limit_backend='redis'` — otherwise reported as `not_required` and never
+failing the probe. Never required: authentication (public routes still work and
+protected ones fail closed), OCR and ASR, which are off by default.
+
+Neither endpoint leaks connection strings, credentials or stack traces. On
+failure the response says which component is down and what kind of failure it
+was, and nothing more.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Response, status
-from sqlalchemy import text
+from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import get_logger
 from app.dependencies.config import get_app_settings
 from app.dependencies.db import get_db_session
+from app.services.health.probes import (
+    EmbeddingReadinessProbe,
+    ProbeResult,
+    probe_database,
+    probe_migrations,
+    probe_pgvector,
+    probe_redis,
+)
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/health", tags=["health"])
@@ -36,66 +61,66 @@ async def liveness() -> dict[str, str]:
     return {"status": "alive"}
 
 
+def _embedding_probe(request: Request, settings: Settings) -> EmbeddingReadinessProbe:
+    """Fetch the process-wide probe, creating one if the app did not.
+
+    The lifespan installs it. The fallback keeps a directly-constructed test
+    app working without having to replicate startup.
+    """
+    probe = getattr(request.app.state, "embedding_probe", None)
+    if probe is None:
+        probe = EmbeddingReadinessProbe(settings)
+        request.app.state.embedding_probe = probe
+    return probe
+
+
 @router.get("/ready", summary="Readiness probe")
 async def readiness(
+    request: Request,
     response: Response,
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_app_settings)],
 ) -> dict[str, Any]:
     """Verify the service can actually serve requests.
 
-    Returns 200 when every required component is up, 503 otherwise. Optional
-    capabilities (OCR, ASR) are reported but never fail the probe — they are
-    deliberately switched off by default.
+    Returns 200 when every required component is usable, 503 otherwise.
     """
     checks: dict[str, Any] = {}
-    ready = True
+    blocking: list[str] = []
 
-    # --- Database -------------------------------------------------------
-    try:
-        await session.execute(text("SELECT 1"))
-        checks["database"] = {"status": "up"}
-    except Exception as exc:
-        # Error *type* only. The exception text can carry host and credentials.
-        logger.error("readiness_db_failed", error_type=type(exc).__name__)
-        checks["database"] = {"status": "down"}
-        ready = False
+    def record(name: str, result: ProbeResult) -> ProbeResult:
+        checks[name] = result.as_dict()
+        if result.is_blocking:
+            blocking.append(name)
+        return result
 
-    # --- pgvector -------------------------------------------------------
-    if checks.get("database", {}).get("status") == "up":
-        try:
-            result = await session.execute(
-                text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
-            )
-            if result.scalar_one_or_none() is None:
-                checks["pgvector"] = {"status": "missing"}
-                ready = False
-            else:
-                checks["pgvector"] = {"status": "enabled"}
-        except Exception as exc:
-            logger.error("readiness_pgvector_failed", error_type=type(exc).__name__)
-            checks["pgvector"] = {"status": "unknown"}
-            ready = False
+    # --- Database, then everything that needs it ------------------------
+    database = record("database", await probe_database(session))
+    if database.status == "up":
+        record("pgvector", await probe_pgvector(session))
+        record("migrations", await probe_migrations(session))
     else:
-        checks["pgvector"] = {"status": "unknown"}
+        # Reporting these as "down" would blame the wrong component.
+        checks["pgvector"] = ProbeResult("unknown").as_dict()
+        checks["migrations"] = ProbeResult("unknown").as_dict()
 
-    # --- Authentication -------------------------------------------------
-    # Not configured is reported, but does not fail readiness: the service can
-    # still serve public routes, and protected routes fail closed with 503.
+    # --- Redis, only where the configuration needs it -------------------
+    record("redis", await probe_redis(settings))
+
+    # --- Embeddings: a real inference, cached ---------------------------
+    record("embeddings", await _embedding_probe(request, settings).check())
+
+    # --- Reported, never blocking ---------------------------------------
     checks["authentication"] = {
         "status": "configured" if settings.auth_configured else "not_configured",
         "test_override_enabled": settings.auth_test_override_enabled,
     }
-
-    # --- Optional capabilities -----------------------------------------
-    checks["embeddings"] = {
-        "provider": settings.embedding_provider,
-        "dimension": settings.embedding_dimension,
-    }
     checks["transcription"] = {"provider": settings.asr_provider}
     checks["ocr"] = {"provider": settings.ocr_provider}
 
+    ready = not blocking
     if not ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        logger.warning("readiness_not_ready", failing=sorted(blocking))
 
     return {"status": "ready" if ready else "not_ready", "checks": checks}

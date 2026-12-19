@@ -37,6 +37,11 @@ from app.services.answers.base import (
     Language,
 )
 from app.services.answers.facts import extract_facts
+
+# Shared banking vocabulary rather than assistant logic; see the matching note
+# in `answers/service.py`. Nothing in that module imports this package beyond
+# `Language`, so there is no cycle.
+from app.services.assistant.multilingual import normalise_query
 from app.services.retrieval.evidence import Evidence
 
 __all__ = ["ExtractiveAnswerProvider"]
@@ -156,7 +161,21 @@ class ExtractiveAnswerProvider(AnswerProvider):
         *,
         language: Language,
     ) -> DraftAnswer:
-        question_tokens = _tokens(question)
+        # Score against the normalised question, not the raw one.
+        #
+        # Selection here is lexical overlap, and a Devanagari question shares
+        # no tokens at all with an English passage — so "बचत खाते में न्यूनतम
+        # बैलेंस कितना होना चाहिए?" scored zero against a corpus that stated
+        # the figure outright, and the answer came back as "insufficient
+        # evidence" over evidence that was sitting right there. Retrieval had
+        # already found the passage; only the quoting step could not see it.
+        #
+        # This is still not translation. The normaliser appends canonical
+        # English banking terms from a fixed table; the sentences returned are
+        # the document's own words, unchanged, as they always were. The
+        # provider's safety property — it cannot produce a token that was not
+        # already in an approved document — is untouched.
+        question_tokens = _tokens(normalise_query(question).normalised)
         wants_number = bool(aspects_in(question)) or any(
             term in question.lower()
             for term in ("how much", "how many", "rate", "fee", "charge", "kitna", "कितना")

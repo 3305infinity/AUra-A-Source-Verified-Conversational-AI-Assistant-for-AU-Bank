@@ -50,6 +50,50 @@ dependencies = [
     "beautifulsoup4==4.12.3",
     "lxml==5.3.0",
     "PyYAML==6.0.2",
+    # Request O — workflow orchestration.
+    #
+    # LangGraph is used ONLY as a typed state machine: an explicit StateGraph
+    # with named nodes and conditional edges. No chat model, no agent, no tool
+    # calling and no `langgraph-prebuilt` agent is constructed anywhere in this
+    # codebase, so none of LangChain's model-provider packages is installed.
+    #
+    # It pulls `langsmith` transitively via `langchain-core`. LangSmith is
+    # LangChain's HOSTED tracing service: when its environment variables are
+    # set it posts run data — which here would include retrieved bank document
+    # text — to an external endpoint. It is OFF by default, and AUra does not
+    # rely on that default: `app/services/assistant/telemetry.py` disables it
+    # explicitly before langgraph is imported, and `Settings` refuses to start
+    # in production when a tracing variable is on. See docs/workflows.md and
+    # docs/provider-decisions.md.
+    "langgraph==1.3.4",
+    # Request T — AWS Bedrock answer provider.
+    #
+    # boto3 is the only supported client for `bedrock-runtime`. It is a core
+    # dependency rather than an extra because `Settings` validation needs to be
+    # able to tell "Bedrock is configured but the SDK is missing" from "Bedrock
+    # is not configured", and an import guard that silently disables a
+    # configured provider is exactly the quiet degradation this codebase
+    # refuses elsewhere.
+    #
+    # botocore is pinned DIRECTLY alongside it. boto3 declares
+    # `botocore>=1.35.99,<1.36.0`, and leaving that range free lets a patch
+    # release change retry, signing or endpoint-resolution behaviour under a
+    # pinned boto3 — the same unbounded-transitive-pin failure that kombu
+    # caused above.
+    #
+    # NOTE: installing the SDK provisions nothing and reaches no network at
+    # import time. Credentials come from the standard boto3 chain (environment,
+    # SSO profile, instance role) and are never read into Settings, logged, or
+    # sent anywhere but AWS. See docs/provider-decisions.md.
+    "boto3==1.35.99",
+    "botocore==1.35.99",
+    # python-dateutil is pinned DIRECTLY for the same reason kombu is. It is
+    # now constrained from two directions — botocore wants `>=2.1,<3.0.0`,
+    # celery wants `>=2.8.2` — and the environment had resolved it to 4.0.0,
+    # which botocore's upper bound forbids. Installing boto3 therefore moved it
+    # silently. Pinning records the version the suite actually passed on
+    # instead of leaving the next install to re-resolve it.
+    "python-dateutil==2.9.0.post0",
 ]
 
 [project.optional-dependencies]
@@ -190,9 +234,21 @@ module = [
     "faster_whisper.*",
     "av.*",
     "playwright.*",
+    # lxml ships no stubs of its own and `lxml-stubs` is partial enough that it
+    # produces more false positives than it removes. The sitemap parser is the
+    # only place it is used and its parser configuration is what matters there,
+    # not its annotations.
+    "lxml.*",
     # Celery ships partial annotations; its decorators defeat strict checking
     # of task signatures without adding safety.
     "celery.*",
     "kombu.*",
+    # boto3 and botocore carry no `py.typed` marker. The `boto3-stubs` family
+    # is generated per-service and would pin yet another version against the
+    # two already pinned here; the Bedrock client is held as `Any` behind a
+    # narrow seam (`BedrockAnswerProvider._converse`) where the response shape
+    # is validated at runtime anyway, so the annotations would buy nothing.
+    "boto3.*",
+    "botocore.*",
 ]
 ignore_missing_imports = true

@@ -1,0 +1,22 @@
+{
+  "version": "v1",
+  "created": "2026-12-18",
+  "description": "AUra evaluation dataset v1. Answer correctness, retrieval, citation and multilingual behaviour, labelled by provenance.",
+  "files": [
+    "au_bank.jsonl",
+    "hand_authored.jsonl",
+    "synthetic_testbank.jsonl"
+  ],
+  "provenance_counts": {
+    "au_bank": 0,
+    "synthetic_testbank": 48,
+    "hand_authored": 13
+  },
+  "provenance_meaning": {
+    "au_bank": "Scored against real authorised AU Bank documents. EMPTY: none have been ingested. Only these results may be called AU Bank accuracy.",
+    "synthetic_testbank": "Scored against invented fixtures describing a bank that does not exist. Proves the evaluation and verification code works.",
+    "hand_authored": "Corpus-independent refusals, run with nothing indexed. Proves AUra declines rather than improvises."
+  },
+  "headline_score": "There is none, by design. Results are reported per provenance and never averaged across them. A synthetic benchmark cannot prove AU Bank answer accuracy.",
+  "versioning": "This directory is immutable once results have been published against it. Changing an expectation, adding an example or editing a corpus it references means a new version directory, so that two reports quoting v1 are quoting the same thing."
+}

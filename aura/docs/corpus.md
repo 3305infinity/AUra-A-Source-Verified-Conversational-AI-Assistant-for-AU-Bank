@@ -1,5 +1,24 @@
 # AU Bank knowledge corpus
 
+> **Updated 2026-12-18.** The full ingestion pipeline — persistent URL
+> inventory, batch refresh runs, change detection, the 24-hour scheduler and an
+> admin control plane — is now built, migrated and tested. The operational
+> detail lives in **[`docs/crawl-operations.md`](crawl-operations.md)**; this
+> document remains the record of the corpus itself and of the blocker.
+>
+> The blocker is unchanged and was re-verified on 2026-12-18: AU Bank's edge
+> returns **HTTP 403** ("Just a moment…", Cloudflare managed challenge) to
+> every content URL, while its own `robots.txt` returns 200 and *permits* the
+> same paths. **Zero AU Bank pages have been retrieved.**
+>
+> Discovery was re-run against the captured sitemaps and now records **3,403
+> discovered / 828 relevant / 2,575 excluded** in the database, each exclusion
+> with a stored reason, reconciling exactly. The relevant count moved from 825
+> because two categories named in the crawl-priority brief —
+> `digital-banking` and `grievance-redressal` — were added, and because a
+> case-sensitivity bug that let a third-party insurance product through was
+> fixed.
+
 Status as of **2026-12-16**: 200 sources discovered and registered, 195
 individually approved. **Crawling is paused and will not resume on its own.**
 AU Bank's edge protection returns HTTP 403 to AUra's HTTP client, so zero pages
@@ -12,11 +31,39 @@ needed to accept one is built and tested; see section 8 for the procedure and
 
 | Artefact | Path |
 |---|---|
+| Crawl operations guide | [`docs/crawl-operations.md`](crawl-operations.md) |
 | Candidate inventory (200 rows) | [`data/corpus/source-inventory.csv`](../data/corpus/source-inventory.csv) |
 | Excluded URLs with reasons (2,578 rows) | [`data/corpus/excluded-urls.csv`](../data/corpus/excluded-urls.csv) |
 | Discovery script | [`scripts/discover_sources.py`](../scripts/discover_sources.py) |
 | Supplied-pack importer | [`scripts/import_corpus.py`](../scripts/import_corpus.py) |
 | Access request package | [`docs/access-request.md`](access-request.md) |
+| Evaluation dataset (the empty AU Bank slot) | [`evaluation/datasets/v1/au_bank.jsonl`](../evaluation/datasets/v1/au_bank.jsonl) |
+
+### Database state, inspected directly (2026-12-18)
+
+Read from PostgreSQL, **not inferred from the sitemap inventory or the source
+records** — the distinction matters, because 200 approved sources and 3,403
+discovered URLs can read as a corpus if nobody checks what was actually
+indexed.
+
+| Table | Rows |
+|---|---|
+| `sources` | 200 (195 approved, 5 pending) |
+| `source_versions` | **0** |
+| `documents` | **2** — both local test uploads (`english.mp3`, `charges.pdf`), neither AU Bank content |
+| `chunks` | **4** |
+| `embeddings` | **4** |
+| `crawl_runs` | **0** |
+| `ingestion_jobs` | 197 (2 completed, 195 cancelled) |
+| `processing_errors` | **91**, every one `FetchFailedError: Server returned HTTP 403` |
+
+`last_successful_crawl_at` is NULL on every source. **Zero AU Bank documents
+are indexed, and zero coverage exists for every banking product category.**
+
+The evaluation dataset therefore carries an empty `au_bank` provenance group
+that prints `NOT RUN` in every report rather than being omitted. No accuracy
+figure anywhere in this repository describes AU Bank content. See
+[`docs/evaluation.md`](evaluation.md).
 
 ---
 
@@ -72,7 +119,7 @@ for a bank-facing product.
    supplied directly.
 3. **Build the corpus from a different, unprotected official source.**
 
-Until one is chosen, 196 approved sources sit ready and nothing is fetched.
+Until one is chosen, 195 approved sources sit ready and nothing is fetched.
 
 ### A real bug this exposed
 

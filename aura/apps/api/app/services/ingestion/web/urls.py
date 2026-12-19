@@ -179,7 +179,7 @@ def is_private_host(host: str) -> bool:
         literal = None
 
     if literal is not None:
-        return _is_blocked_address(literal)
+        return is_blocked_address(literal)
 
     try:
         resolved = socket.getaddrinfo(host, None)
@@ -192,14 +192,14 @@ def is_private_host(host: str) -> bool:
 
     for address in addresses:
         try:
-            if _is_blocked_address(ipaddress.ip_address(address)):
+            if is_blocked_address(ipaddress.ip_address(address)):
                 return True
         except ValueError:
             return True
     return False
 
 
-def _is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+def is_blocked_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Reject anything that is not a plain, routable public address.
 
     `is_global` is deliberately the primary test rather than a list of

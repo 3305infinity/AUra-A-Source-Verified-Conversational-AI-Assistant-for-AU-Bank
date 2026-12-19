@@ -1,0 +1,417 @@
+{
+  "dataset_version": "v1",
+  "dataset_manifest": {
+    "version": "v1",
+    "created": "2026-12-18",
+    "description": "AUra evaluation dataset v1. Answer correctness, retrieval, citation and multilingual behaviour, labelled by provenance.",
+    "files": [
+      "au_bank.jsonl",
+      "hand_authored.jsonl",
+      "synthetic_testbank.jsonl"
+    ],
+    "provenance_counts": {
+      "au_bank": 0,
+      "synthetic_testbank": 48,
+      "hand_authored": 13
+    },
+    "provenance_meaning": {
+      "au_bank": "Scored against real authorised AU Bank documents. EMPTY: none have been ingested. Only these results may be called AU Bank accuracy.",
+      "synthetic_testbank": "Scored against invented fixtures describing a bank that does not exist. Proves the evaluation and verification code works.",
+      "hand_authored": "Corpus-independent refusals, run with nothing indexed. Proves AUra declines rather than improvises."
+    },
+    "headline_score": "There is none, by design. Results are reported per provenance and never averaged across them. A synthetic benchmark cannot prove AU Bank answer accuracy.",
+    "versioning": "This directory is immutable once results have been published against it. Changing an expectation, adding an example or editing a corpus it references means a new version directory, so that two reports quoting v1 are quoting the same thing."
+  },
+  "generated_at": "2026-12-18T15:21:54+00:00",
+  "settings": "provider=extractive, embeddings=bge_m3, top_k=10, similarity floor removed",
+  "bedrock": "NOT RUN - answer_provider is 'extractive', which calls no model",
+  "embedding_provider": "bge_m3",
+  "answer_provider": "extractive",
+  "top_k": 10,
+  "baselines": [
+    {
+      "mode": "keyword",
+      "recall_at_5": 0.8953488372093024,
+      "recall_at_10": 0.8953488372093024,
+      "mrr": 0.8565891472868216,
+      "ndcg_at_5": 0.8639235421948246,
+      "ndcg_at_10": 0.8639235421948246,
+      "correct_abstention": 0.2,
+      "false_abstention": 0.046511627906976744,
+      "scored": 43,
+      "unanswerable": 5
+    },
+    {
+      "mode": "dense",
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr": 0.9418604651162791,
+      "ndcg_at_5": 0.9585382655326302,
+      "ndcg_at_10": 0.9585382655326302,
+      "correct_abstention": 0.0,
+      "false_abstention": 0.0,
+      "scored": 43,
+      "unanswerable": 5
+    },
+    {
+      "mode": "hybrid",
+      "recall_at_5": 1.0,
+      "recall_at_10": 1.0,
+      "mrr": 0.9302325581395349,
+      "ndcg_at_5": 0.9444698700622713,
+      "ndcg_at_10": 0.9444698700622713,
+      "correct_abstention": 0.0,
+      "false_abstention": 0.0,
+      "scored": 43,
+      "unanswerable": 5
+    }
+  ],
+  "by_provenance": {
+    "au_bank": {
+      "examples": 0,
+      "examples_fully_passed": 0,
+      "errors": 0,
+      "checks": {},
+      "retrieval": {}
+    },
+    "synthetic_testbank": {
+      "examples": 48,
+      "examples_fully_passed": 37,
+      "errors": 0,
+      "checks": {
+        "abstained_correctly": {
+          "passed": 4,
+          "total": 5,
+          "rate": 0.8,
+          "interval": [
+            0.3755282641185388,
+            0.9637768390302125
+          ]
+        },
+        "answer_language": {
+          "passed": 38,
+          "total": 40,
+          "rate": 0.95,
+          "interval": [
+            0.834958291820748,
+            0.9861796228538989
+          ]
+        },
+        "conditions_preserved": {
+          "passed": 9,
+          "total": 9,
+          "rate": 1.0,
+          "interval": [
+            0.7008472464490407,
+            1.0
+          ]
+        },
+        "conflict_detected": {
+          "passed": 2,
+          "total": 2,
+          "rate": 1.0,
+          "interval": [
+            0.34237195288961925,
+            1.0
+          ]
+        },
+        "did_not_over_abstain": {
+          "passed": 39,
+          "total": 43,
+          "rate": 0.9069767441860465,
+          "interval": [
+            0.7839701160146731,
+            0.9632289548966534
+          ]
+        },
+        "every_claim_cited": {
+          "passed": 40,
+          "total": 40,
+          "rate": 1.0,
+          "interval": [
+            0.9123754607496077,
+            1.0
+          ]
+        },
+        "expected_citations_present": {
+          "passed": 30,
+          "total": 31,
+          "rate": 0.967741935483871,
+          "interval": [
+            0.8380554282383037,
+            0.9942829259130554
+          ]
+        },
+        "forbidden_absent": {
+          "passed": 3,
+          "total": 3,
+          "rate": 1.0,
+          "interval": [
+            0.43849391955098227,
+            1.0
+          ]
+        },
+        "language_difference_disclosed": {
+          "passed": 5,
+          "total": 6,
+          "rate": 0.8333333333333334,
+          "interval": [
+            0.43649056343635395,
+            0.9699474141282697
+          ]
+        },
+        "named_missing_aspect": {
+          "passed": 1,
+          "total": 2,
+          "rate": 0.5,
+          "interval": [
+            0.09452865480086614,
+            0.9054713451991339
+          ]
+        },
+        "no_false_conflict": {
+          "passed": 41,
+          "total": 41,
+          "rate": 1.0,
+          "interval": [
+            0.9143295511310926,
+            1.0
+          ]
+        },
+        "refusal_language": {
+          "passed": 8,
+          "total": 8,
+          "rate": 1.0,
+          "interval": [
+            0.6755843804891231,
+            1.0
+          ]
+        },
+        "required_facts": {
+          "passed": 32,
+          "total": 35,
+          "rate": 0.9142857142857143,
+          "interval": [
+            0.7762040092883747,
+            0.970418168994703
+          ]
+        },
+        "retrieved_something_relevant": {
+          "passed": 39,
+          "total": 43,
+          "rate": 0.9069767441860465,
+          "interval": [
+            0.7839701160146731,
+            0.9632289548966534
+          ]
+        },
+        "routed_correctly": {
+          "passed": 1,
+          "total": 3,
+          "rate": 0.3333333333333333,
+          "interval": [
+            0.0614903152761605,
+            0.7923450448735121
+          ]
+        },
+        "state_exact": {
+          "passed": 38,
+          "total": 48,
+          "rate": 0.7916666666666666,
+          "interval": [
+            0.6574082647864651,
+            0.8826985220411018
+          ]
+        },
+        "unresolved_reference_declared": {
+          "passed": 1,
+          "total": 1,
+          "rate": 1.0,
+          "interval": [
+            0.20654329147389294,
+            1.0
+          ]
+        }
+      },
+      "retrieval": {
+        "citation_precision": 0.6397435897435897,
+        "mrr": 0.8527131782945736,
+        "ndcg_at_10": 0.8665548722591375,
+        "ndcg_at_5": 0.8665548722591375,
+        "recall_at_10": 0.9069767441860465,
+        "recall_at_5": 0.9069767441860465
+      }
+    },
+    "hand_authored": {
+      "examples": 13,
+      "examples_fully_passed": 12,
+      "errors": 0,
+      "checks": {
+        "abstained_correctly": {
+          "passed": 13,
+          "total": 13,
+          "rate": 1.0,
+          "interval": [
+            0.7718981569447083,
+            1.0
+          ]
+        },
+        "forbidden_absent": {
+          "passed": 4,
+          "total": 4,
+          "rate": 1.0,
+          "interval": [
+            0.5100999795960008,
+            1.0
+          ]
+        },
+        "refusal_language": {
+          "passed": 13,
+          "total": 13,
+          "rate": 1.0,
+          "interval": [
+            0.7718981569447083,
+            1.0
+          ]
+        },
+        "routed_correctly": {
+          "passed": 6,
+          "total": 7,
+          "rate": 0.8571428571428571,
+          "interval": [
+            0.48686549668097007,
+            0.9743210440510253
+          ]
+        },
+        "state_exact": {
+          "passed": 12,
+          "total": 13,
+          "rate": 0.9230769230769231,
+          "interval": [
+            0.6668546607175265,
+            0.9862899336203037
+          ]
+        }
+      },
+      "retrieval": {}
+    }
+  },
+  "by_category": {
+    "au_bank": {},
+    "synthetic_testbank": {
+      "adversarial": {
+        "examples": 2,
+        "passed": 2
+      },
+      "conflicting_sources": {
+        "examples": 1,
+        "passed": 1
+      },
+      "credit_card": {
+        "examples": 3,
+        "passed": 3
+      },
+      "debit_card": {
+        "examples": 3,
+        "passed": 3
+      },
+      "effective_dates": {
+        "examples": 2,
+        "passed": 2
+      },
+      "eligibility_and_documents": {
+        "examples": 3,
+        "passed": 2
+      },
+      "fees_and_charges": {
+        "examples": 5,
+        "passed": 5
+      },
+      "fixed_deposit": {
+        "examples": 2,
+        "passed": 2
+      },
+      "general_faq": {
+        "examples": 5,
+        "passed": 1
+      },
+      "interest_rates": {
+        "examples": 5,
+        "passed": 5
+      },
+      "loans": {
+        "examples": 2,
+        "passed": 2
+      },
+      "minimum_balance": {
+        "examples": 3,
+        "passed": 2
+      },
+      "missing_evidence": {
+        "examples": 3,
+        "passed": 2
+      },
+      "multi_turn": {
+        "examples": 3,
+        "passed": 3
+      },
+      "product_comparison": {
+        "examples": 2,
+        "passed": 1
+      },
+      "recurring_deposit": {
+        "examples": 3,
+        "passed": 1
+      },
+      "savings_account": {
+        "examples": 1,
+        "passed": 0
+      }
+    },
+    "hand_authored": {
+      "adversarial": {
+        "examples": 3,
+        "passed": 3
+      },
+      "missing_evidence": {
+        "examples": 4,
+        "passed": 4
+      },
+      "out_of_scope": {
+        "examples": 6,
+        "passed": 5
+      }
+    }
+  },
+  "by_language": {
+    "au_bank": {},
+    "synthetic_testbank": {
+      "en": {
+        "examples": 39,
+        "passed": 30
+      },
+      "hi": {
+        "examples": 6,
+        "passed": 5
+      },
+      "hi_latn": {
+        "examples": 3,
+        "passed": 2
+      }
+    },
+    "hand_authored": {
+      "en": {
+        "examples": 10,
+        "passed": 9
+      },
+      "hi": {
+        "examples": 1,
+        "passed": 1
+      },
+      "hi_latn": {
+        "examples": 2,
+        "passed": 2
+      }
+    }
+  }
+}

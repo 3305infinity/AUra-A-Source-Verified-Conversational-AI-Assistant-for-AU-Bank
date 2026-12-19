@@ -250,16 +250,17 @@ embeddings are missing.
 counts. Every terminal path sets an accurate status. There is no path that
 reports success for work that did not happen.
 
-### Synchronous, by acknowledged choice
+### Queued, not inline
 
-Phase 1 runs this inline. Phase 0 flagged synchronous ingestion as a real
-problem — a long video blocks a worker for its duration — and the fix is a job
-queue in Phase 2. The structure is already queue-shaped: `process()` takes a
-document ID and does everything behind one call, so moving it onto a worker
-changes the caller, not the pipeline.
+Phase 0 flagged synchronous ingestion as a real problem — a long video blocks a
+worker for its duration — and Phase 2 fixed it. The structure was already
+queue-shaped: `process()` takes a document ID and does everything behind one
+call, so moving it onto a worker changed the caller, not the pipeline.
 
-The upload route does **not** yet invoke the pipeline. Documents land in
-`pending`; the pipeline is driven directly and is covered by integration tests.
+The upload route now **stores, records and enqueues**: it does not parse, and
+it returns a job identifier with a `pending` status, saying plainly when
+dispatch failed. `job_queue` defaults to `celery`; `inline` still exists for
+local development and is refused in production by `Settings` validation.
 
 ---
 

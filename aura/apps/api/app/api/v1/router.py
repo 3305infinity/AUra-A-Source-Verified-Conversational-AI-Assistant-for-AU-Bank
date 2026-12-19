@@ -8,7 +8,22 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.v1.routes import admin, answers, documents, health, retrieval, sources
+from app.api.v1.routes import (
+    admin,
+    admin_crawl,
+    analytics,
+    answers,
+    assistant,
+    conversations,
+    documents,
+    feedback,
+    health,
+    retrieval,
+    sources,
+    voice,
+    widget,
+    widget_admin,
+)
 
 api_router = APIRouter()
 
@@ -17,6 +32,18 @@ api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(sources.router)
 api_router.include_router(admin.router)
+api_router.include_router(admin_crawl.router)
 api_router.include_router(documents.router)
 api_router.include_router(retrieval.router)
 api_router.include_router(answers.router)
+api_router.include_router(assistant.router)
+api_router.include_router(conversations.router)
+api_router.include_router(feedback.router)
+api_router.include_router(analytics.router)
+api_router.include_router(voice.router)
+# Tenant-scoped widget registration. Uses `CurrentUser` like every other
+# first-party route, so a widget session cannot reach it.
+api_router.include_router(widget_admin.router)
+# The public, anonymous boundary. Everything under it is reachable from a
+# stranger's website; see the module docstring for what that constrains.
+api_router.include_router(widget.router)
