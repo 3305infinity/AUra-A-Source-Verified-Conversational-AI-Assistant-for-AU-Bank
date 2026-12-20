@@ -438,7 +438,7 @@ node e2e/static-server.mjs            # -> http://localhost:4173
 .venv/Scripts/python.exe -m uvicorn app.main:app --app-dir apps/api --port 8000
 
 # 4. Open:
-#    http://localhost:4173/au-bank-demo.html
+#    http://localhost:4173/au-bank.html
 ```
 
 ### Build output
@@ -481,7 +481,7 @@ credential, and is useless from an origin that is not on its allowlist.
 ></script>
 ```
 
-Host page: `packages/widget/examples/au-bank-demo.html`. It is a plain HTML
+Host page: `packages/widget/examples/au-bank.html`. It is a plain HTML
 page with no build step and no framework, and it shares nothing with the React
 application. It carries **no rate, fee or eligibility figure of its own** —
 every number a visitor sees comes from the widget, cited.
