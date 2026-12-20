@@ -96,6 +96,12 @@ class MessageKey(str, enum.Enum):
     #: reader who is told to go and check it is better served than one who
     #: gets silence.
     EVIDENCE_CONDITIONS_APPLY = "evidence_conditions_apply"
+    #: The question named a year the published documents cannot speak for. A
+    #: schedule of charges states the rates in force; it does not fix a rate
+    #: for a future year. The cited claims stay -- they are true, and they are
+    #: what the reader usually wants -- but the answer must not be left
+    #: implying that the bank has published a figure for that year.
+    FUTURE_PERIOD_NOT_ESTABLISHED = "future_period_not_established"
 
 
 @dataclass(frozen=True, slots=True)
@@ -403,6 +409,25 @@ _MESSAGES: dict[MessageKey, _Message] = {
             "jaise waiver, pehle saal ki chhoot, ya minimum balance ki shart — "
             "jo upar ke vaakya mein nahi batayi gayi. Figure par bharosa karne "
             "se pehle cited passage zaroor padhein."
+        ),
+    ),
+    MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED: _Message(
+        en=(
+            "The charges above are the ones the cited documents state are in "
+            "force. A charge for {year} cannot be confirmed from the "
+            "currently available published documents, and no figure for that "
+            "year is given here."
+        ),
+        hi=(
+            "ऊपर दिए गए शुल्क वही हैं जो उद्धृत दस्तावेज़ों के अनुसार इस समय लागू हैं। "
+            "{year} के लिए शुल्क की पुष्टि अभी उपलब्ध प्रकाशित दस्तावेज़ों से नहीं की जा "
+            "सकती, इसलिए उस वर्ष के लिए यहाँ कोई राशि नहीं दी गई है।"
+        ),
+        hi_latn=(
+            "Upar diye gaye charges wahi hain jo cited documents ke anusaar "
+            "abhi laagu hain. {year} ke liye charge ki pushti abhi uplabdh "
+            "published documents se nahi ki ja sakti, isliye us saal ke liye "
+            "yahan koi figure nahi diya gaya hai."
         ),
     ),
     MessageKey.CITATION_METADATA_GAPS: _Message(

@@ -71,6 +71,7 @@ from app.services.answers.sanitise import (
     sanitise_metadata_value,
 )
 from app.services.answers.scope import classify_scope
+from app.services.answers.temporal import future_period_mentioned
 
 # Upwards, by package name only. `multilingual` and the product table it reads
 # are shared banking vocabulary rather than assistant logic, and neither
@@ -527,6 +528,25 @@ class AnswerService:
                     produced=answered_in.value,
                     provider=draft.provider,
                 )
+
+        # The question asked about a year the documents cannot speak for.
+        #
+        # Every claim here passed grounding, facts and citation, and the
+        # retrieval was good -- so none of the other checks has anything to
+        # object to. The mismatch is between the period the question asks
+        # about and the period a schedule of charges speaks for, and only the
+        # question text reveals it. Without this, "what will the debit card
+        # charge be in 2030?" came back `answered`, with correctly cited
+        # current charges, implying a published 2030 figure. See
+        # `answers/temporal.py`.
+        future_year = future_period_mentioned(question)
+        if future_year is not None and claims:
+            limitations.append(
+                for_language(MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED, language).format(
+                    year=future_year
+                )
+            )
+            logger.info("answer_future_period_disclosed", year=future_year)
 
         if rejected:
             limitations.append(
