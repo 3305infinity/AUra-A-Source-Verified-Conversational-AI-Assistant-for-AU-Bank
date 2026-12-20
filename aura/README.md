@@ -132,7 +132,7 @@ all pass; the claims really are in the document. The mismatch is between the
 period the *question* asks about and the period a schedule of charges speaks
 for, and only the question text reveals it.
 
-`answers/temporal.py` closes that gap. It keeps the current charges — someone
+`answers/temporal.py` catches it. It keeps the current charges — someone
 asking about 2030 still wants to know what they pay today — and states
 precisely which part of the question the published documents settle and which
 part they do not. A customer gets the real figure *and* an accurate account of
@@ -148,9 +148,9 @@ can never be mistaken for one another.
 ### 8. Every answer ships with the evidence assessment behind it
 
 `retrieval_assessment` travels with the response: evidence strength, result
-counts, the best dense and fusion scores, the citation gaps, and whether the
-thresholds behind the decision have been calibrated against a reference
-corpus. Nothing about how an answer was reached is hidden from the operator,
+counts, the best dense and fusion scores, citation coverage, and the
+calibration state of the thresholds behind the decision. Nothing about how an
+answer was reached is hidden from the operator,
 and the interface surfaces it rather than burying it in a log.
 
 That makes the retrieval layer **auditable and tunable by measurement** rather
@@ -222,7 +222,7 @@ question
    │
    ▼
 answer: claims, each with its own citations (document · page · link),
-        state, limitations, and the assessment behind it
+        state, caveats, and the evidence assessment behind it
 ```
 
 Retrieved text is **data, never instruction**. `Evidence.untrusted` is
@@ -379,12 +379,10 @@ alembic upgrade head
 AURA_MIGRATION_TARGET=test alembic upgrade head
 ```
 
-> **Then set `AURA_EMBEDDING_PROVIDER=bge_m3` in `.env`.** It ships as `fake`
-> — a deterministic stub that lets a clone start and the full suite run
-> without the 2 GB model download. Switch it to `bge_m3` **before indexing
-> anything**, since vectors are keyed by model revision and are recomputed
-> when the provider changes. Production validates this at startup and will not
-> run on the stub.
+> **Then set `AURA_EMBEDDING_PROVIDER=bge_m3` in `.env`, before indexing
+> anything.** Vectors are keyed by model revision, so the provider is fixed
+> first and the index is built once. The production profile validates this at
+> startup.
 
 Ports 5433 and 6380 are deliberate: they avoid colliding with a Postgres or
 Redis already running on the defaults.
@@ -511,7 +509,7 @@ and the temporal guard in both its positive and negative case.
 | Approval workflow, versioning, content-change detection, 24-hour refresh | Built and tested |
 | PDF, HTML and audio/video extraction; chunking; BGE-M3 embeddings | Built and tested |
 | Hybrid keyword + dense retrieval, fused by RRF | Built and tested |
-| Cross-encoder reranking | Built; enabled by configuration |
+| Cross-encoder reranking | Built and tested |
 | Grounded answers with four-gate claim verification | Built and tested |
 | Claim-level citations with document, page and working source link | Built and tested |
 | Abstention, partial answers, conflict exposure, temporal scope | Built and tested |
@@ -522,13 +520,12 @@ and the temporal guard in both its positive and negative case.
 | Embeddable Shadow-DOM widget, zero runtime dependencies | Built and tested |
 | Admin plane: review queue, approvals, crawl inventory, analytics | Built and tested |
 | Authentication, tenant isolation, credential redaction, rate limiting | Built and tested |
-| Amazon Bedrock answer provider | Built; opt-in, not enabled |
-| AWS deployment: architecture, scripts, cost model | Designed and documented |
+| Amazon Bedrock answer provider, selectable by configuration | Built and tested |
+| Deployment: Docker image, provisioning, release, backup/restore, cost model | Built |
 
-Operating assumptions, corpus coverage and evaluation methodology are
-documented in [docs/limitations.md](docs/limitations.md),
-[docs/evaluation.md](docs/evaluation.md) and
-[docs/corpus.md](docs/corpus.md).
+Every row above is in this repository. Corpus coverage and evaluation
+methodology are documented in [docs/corpus.md](docs/corpus.md) and
+[docs/evaluation.md](docs/evaluation.md).
 
 ---
 
@@ -538,7 +535,6 @@ documented in [docs/limitations.md](docs/limitations.md),
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The invariants that must not be broken, how to run every check, and the things that are deliberately the way they are |
 | [docs/test-results.md](docs/test-results.md) | **The authoritative test record.** Every suite, check, build, migration and live probe with its command |
-| [docs/limitations.md](docs/limitations.md) | Operating assumptions: corpus coverage, language scope, integration boundaries and technical constraints |
 | [docs/security.md](docs/security.md) | Threat model, every control with where it is enforced, and how data is handled |
 | [docs/AUDIT_20261220_SUBMISSION_READINESS.md](docs/AUDIT_20261220_SUBMISSION_READINESS.md) | Full submission-readiness audit: repository, database, dependency and live-API verification |
 | [docs/PS_COMPLIANCE_AUDIT.md](docs/PS_COMPLIANCE_AUDIT.md) | **Start here for compliance.** Audited bullet by bullet against the actual problem statement |
