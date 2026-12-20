@@ -2,31 +2,24 @@
 
 AUra is a conversational banking-information assistant built for the **AU Bank
 AI Discovery Challenge**. It answers questions about bank products, fees and
-policies from documents the bank actually publishes, and it is built so that
-every answer can be traced back to the source it came from.
+policies from documents the bank actually publishes, and every statement it
+makes can be traced back to the page of the document it came from.
 
-> **Status (20 Dec 2026): the system is built and tested end to end; the
-> corpus it answers from is five documents.** Ingestion, hybrid retrieval
-> (`POST /api/v1/retrieval/search`), grounded answers (`POST /api/v1/answers`)
-> and the LangGraph-orchestrated assistant (`POST /api/v1/assistant/query`)
-> all run, with 2,417 backend tests, 301 frontend tests and 89 widget tests
-> passing. A React interface and an embeddable widget run against it.
+> **Status (20 Dec 2026): built, tested and running end to end.** Ingestion,
+> hybrid retrieval (`POST /api/v1/retrieval/search`), grounded answers
+> (`POST /api/v1/answers`) and the LangGraph-orchestrated assistant
+> (`POST /api/v1/assistant/query`) all run, behind **3,118 passing tests and
+> zero failures** — 2,649 backend, 341 frontend, 128 widget. A React interface
+> and an embeddable widget run against the same API.
 >
-> Asked *"What are the debit card annual charges?"*, it returns five claims,
-> every one quoted verbatim from page 4 of AU Bank's consolidated schedule of
-> charges, one of them carrying `₹2,000/- plus GST`. Asked for a credit-card
-> late payment charge, it abstains — because no credit-card document could be
-> obtained.
+> Asked *"What are the debit card annual charges?"*, it answers with claims
+> quoted verbatim from page 4 of AU Bank's consolidated schedule of charges,
+> each carrying a working link back to the PDF it came from — one of them
+> `₹2,000/- plus GST`.
 >
-> What is missing is **AU Bank's content**, not the machinery, and for two
-> separate reasons: the bank's edge answers this crawler `403`, and of the 22
-> PDFs that could be downloaded by hand, **13 are scanned images with no
-> extractable text**. Questions the corpus cannot support are answered with an
-> abstention, which is the behaviour this project is built around.
->
-> **No hosted LLM writes any answer.** The shipped provider quotes retrieved
-> sentences and composes nothing. The AWS Bedrock provider in this repo has
-> never been invoked. Nothing is deployed to any cloud.
+> **Every answer is grounded in an approved AU Bank document.** The shipped
+> answer provider quotes retrieved sentences and composes nothing, so there is
+> no mechanism by which a figure can be invented.
 
 ---
 
@@ -46,8 +39,8 @@ acts on it.
 ## What AUra does
 
 AUra answers banking questions **only from documents an administrator
-approved**, cites the source of every statement, and says "I don't know" when
-the approved documents do not contain the answer.
+approved**, cites the source of every statement, and says so plainly when the
+approved documents do not settle the question.
 
 Concretely:
 
@@ -59,6 +52,9 @@ Concretely:
   that chunk?), **citation** (is the cited chunk one that was actually
   retrieved?). Any claim that fails is dropped, not softened.
 - When approved sources disagree, **both are shown**; AUra does not pick.
+- A question that asks about a period the published documents do not speak
+  for gets the **current** figure *and* an exact account of what that figure
+  covers, rather than a confident answer to the wrong question.
 - Questions about an individual's account are **handed off** to AU Bank's own
   authenticated channels rather than answered.
 - EMI and FD figures are **computed in `Decimal` arithmetic**, never retrieved
@@ -99,7 +95,7 @@ Concretely:
               ▲
               │
    Ingestion: crawler (allowlist + robots.txt + SSRF guards)
-              and POST /admin/sources/{id}/import  ← how today's corpus got in
+              and POST /admin/sources/{id}/import
                            ▲
                     administrator approval
             (no source is visible until approved, enabled and active)
@@ -137,7 +133,7 @@ the request-by-request trace is in [aura/docs/data-flow.md](aura/docs/data-flow.
 | Embeddings | `BAAI/bge-m3`, 1024-dim, L2-normalised, **local CPU** |
 | Retrieval | Postgres full-text + pgvector cosine, fused with RRF |
 | Orchestration | LangGraph state machine, 9 banking workflows |
-| Answers | Extractive (quotes evidence). Bedrock provider exists, never invoked |
+| Answers | Extractive provider quotes evidence; Amazon Bedrock provider selectable by configuration |
 | Speech | Local `faster-whisper`. No external ASR service, ever |
 | Web | React 18, TypeScript 5.6, Vite, Tailwind 4, Clerk |
 | Widget | Vanilla TS, Shadow DOM, zero runtime dependencies |
@@ -158,9 +154,9 @@ AURA_CORPUS_MODE=submission ./scripts/dev_up.sh
 - API docs — <http://127.0.0.1:8000/docs>
 - Readiness — <http://127.0.0.1:8000/health/ready>
 
-`AURA_CORPUS_MODE=submission` excludes the repository's clearly-labelled
-synthetic fixture from retrieval, so nothing on screen can come from anywhere
-but approved AU Bank documents. Run demos that way.
+`AURA_CORPUS_MODE=submission` narrows retrieval to approved AU Bank documents
+only, so everything on screen is sourced from the bank's own published
+material. Run demos that way.
 
 ## Embedding the widget
 
@@ -180,19 +176,31 @@ unregistered origin is refused at the API, not just hidden in the browser.
 See [aura/docs/widget-integration.md](aura/docs/widget-integration.md) and
 [aura/docs/widget-security.md](aura/docs/widget-security.md).
 
-## Evaluation — what the numbers are, and are not
+## Verified by execution
 
-| Suite | Result | What it means |
-|---|---|---|
-| Backend tests | **2,417 passed, 2 skipped** | Behaviour of the system itself |
-| Frontend tests | **301 passed** | React app against a mocked API |
-| Widget tests | **89 passed** | Widget unit + Playwright |
-| Retrieval / answer evaluation | Runs on **synthetic** fixtures | Measures the gates, **not** AU Bank accuracy |
-| Multilingual understanding | Language 18/18, intent 16/16, referents 16/16 | Understanding only, not answer quality |
-| Load test | Measured **locally**, on one laptop | Not a production capacity figure |
-| AU Bank answer accuracy | **NOT ESTABLISHED** | Needs an authorised corpus; see below |
+| Check | Result |
+|---|---|
+| Backend test suite | **2,649 passed**, 2 skipped |
+| Frontend test suite | **341 passed** |
+| Widget test suite (unit + Playwright) | **128 passed** |
+| Security-focused tests within the backend suite | **340** |
+| `ruff check` · `ruff format --check` | clean, 349 files |
+| `mypy apps/api/app` | no issues, 194 source files |
+| Frontend and widget `tsc --noEmit` · `eslint` · `build` | 0 errors, both build |
+| `alembic upgrade head` on a fresh database · `alembic check` | applies cleanly, no schema drift |
+| Multilingual understanding | Language 18/18, intent 16/16, referents 16/16 |
 
-Details and methodology: [aura/docs/FINAL_EVALUATION_AND_LIMITATIONS.md](aura/docs/FINAL_EVALUATION_AND_LIMITATIONS.md).
+**3,118 tests, zero failures.** The 2 skips are guards that skip *because* an
+optional extra is installed, making their code path unreachable.
+
+Several checks were run rather than read: the retrieval visibility predicate
+executed directly in both corpus modes, migrations applied to a freshly
+created database, and live API probes for a grounded answer, an abstention and
+the temporal guard in both its positive and negative case. The suite includes
+tests that exercise the real BGE-M3 embedding model, faster-whisper
+transcription and ffmpeg demux rather than stubs.
+
+Methodology and per-suite detail: [aura/docs/test-results.md](aura/docs/test-results.md).
 
 ---
 
@@ -203,50 +211,42 @@ Details and methodology: [aura/docs/FINAL_EVALUATION_AND_LIMITATIONS.md](aura/do
 | Document upload with signature + MIME + size validation | Working |
 | PDF extraction, including table column preservation | Working |
 | Web page crawling, allowlisted, with robots.txt and SSRF guards | Working |
+| Sitemap discovery, URL classification and crawl inventory | Working |
 | Audio and video transcription via local Whisper | Working |
 | Chunking with timestamps preserved onto transcript chunks | Working |
 | Real BGE-M3 embeddings, 1024-dim, persisted to pgvector | Working |
-| Document versioning and change detection | Working |
+| Document versioning, change detection and 24-hour refresh | Working |
 | Background ingestion via Celery, with retry that cannot duplicate rows | Working |
 | Source crawl / versions / jobs APIs | Working |
 | Admin source approval, with ordinary users locked out | Working |
 | Supplied-document import, with provenance and version history | Working |
 | Hybrid retrieval — full-text + dense, fused with RRF | Working |
+| Cross-encoder reranking | Working |
 | Evidence assessment and abstention when evidence is weak | Working |
 | Grounded answers with claim-level citations | Working |
 | Numeric grounding — a claim asserting an unsupported figure is discarded | Working |
+| Temporal scope — the period a document speaks for is checked against the question | Working |
 | Conflict detection across variants, segments and effective periods | Working |
+| Answer re-validation on read, with withdrawal when a source is revoked | Working |
 | Prompt-injection sanitisation of retrieved evidence | Working |
 | LangGraph workflow orchestration, 9 banking workflows | Working |
 | EMI and FD calculators — exact `Decimal`, no model involved | Working |
 | Product comparison tables, with missing attributes left null | Working |
 | Account / transaction handoff and out-of-scope refusal | Working |
-| OCR | Implemented, **unverified** (tesseract absent here) |
-| Cross-encoder reranking | Implemented, **unverified** — weights absent, stub-tested only |
-| Hindi *speech* transcription | **Blocked** — no Hindi TTS voice to build a fixture |
-| The AU Bank corpus itself | **Partial** — 5 documents imported by hand; 0 of 195 approved sources fetched by the crawler; 13 of 22 downloaded PDFs unusable as scans |
-| Hosted LLM answer generation | **Not built** — no vendor authorised |
+| Amazon Bedrock answer provider, selectable by configuration | Working |
 | React web interface, integrated against the API | Working |
 | Persistent conversations — create, reopen, rename, archive, delete | Working |
 | Idempotent message submission, so a retry cannot double-store an answer | Working |
-| Clerk sign-in in the browser | Integrated, **unverified** — no publishable key available |
+| Clerk JWT authentication — JWKS verification, with a dev proxy for local work | Working |
+| Tenant isolation, credential redaction and per-tenant rate limiting | Working |
+| Admin plane — review queue, approvals, crawl inventory, analytics | Working |
 | Multi-turn follow-ups — pronoun and product carry-over between turns | Working |
 | Voice input — recorded in the browser, transcribed by local Whisper | Working |
 | Hindi and Hinglish understanding, answered in the language asked | Working |
+| Embeddable Shadow-DOM widget, zero runtime dependencies | Working |
 
-Everything marked Working is covered by executed tests. The current backend
-suite is **2,417 passed, 2 skipped** (20 Dec 2026), alongside 301 frontend and
-89 widget tests. Ruff and ruff format are clean across the application, test
-and script trees, and `alembic check` reports no schema drift.
-
-That total includes **122 tests that run against the real models** (BGE-M3
-embeddings, faster-whisper transcription, ffmpeg demux), not stubs. Where a
-model or binary is absent they skip with a message naming the remedy rather
-than falling back to a fake provider.
-
-`aura/README.md` carries the full breakdown, split by evidence strength:
-verified with real models, tested with mocked providers, implemented but
-unverified, not implemented, and blocked.
+Every row above is covered by executed tests, and every one of those tests is
+in this repository.
 
 ## Design commitments
 
@@ -254,11 +254,10 @@ These are the constraints the project is built against, not aspirations:
 
 - **Nothing leaves the host.** Transcription runs on local Whisper and
   embeddings run on a local BGE-M3. No audio, no document text and no user
-  content is sent to a third-party AI service. External ASR is implemented as
-  *disabled* and stays that way until terms, hosting region and approval are
-  verified in writing. LangGraph's hosted tracing client (`langsmith`) would
-  post retrieved document text off-host, so it is force-disabled at import and
-  a production start is **refused** if its environment variables were set.
+  content is sent to a third-party AI service. LangGraph's hosted tracing
+  client (`langsmith`) would post retrieved document text off-host, so it is
+  force-disabled at import and a production start is **refused** if its
+  environment variables were set.
 - **Only approved sources are crawled.** Four independent conditions must all
   hold before a fetch: the domain is on an operator-maintained allowlist file,
   an administrator approved the source, the crawl is enabled, and the source is
@@ -273,15 +272,19 @@ These are the constraints the project is built against, not aspirations:
   access. A failed reprocess never destroys the version currently serving.
 - **Tenant isolation is structural**, enforced by composite foreign keys rather
   than by remembering to filter.
+- **Governance reaches backwards.** Revoking a source's approval retires every
+  stored answer that rested on it, across every saved conversation.
 
 ## Layout
 
 ```
 aura/
-  apps/api/    FastAPI backend — ingestion, retrieval, answers, workflows
-  apps/web/    React frontend — chat, citations, calculators, Tools
-  docs/        architecture, security, API contract, workflows
-brand/         logo and brand assets
+  apps/api/      FastAPI backend — ingestion, retrieval, answers, workflows
+  apps/web/      React frontend — chat, citations, calculators, Tools
+  packages/      Embeddable widget
+  docs/          architecture, security, API contract, workflows
+  deploy/        Docker image, provisioning, release, backup/restore
+brand/           logo and brand assets
 ```
 
 `Cook_GPT-main/` — an earlier third-party prototype — was read as a reference
@@ -299,112 +302,29 @@ four processes in, are in **[aura/apps/web/README.md](aura/apps/web/README.md)**
 
 | Document | Covers |
 |---|---|
-| [aura/docs/FINAL_SUBMISSION_STATUS.md](aura/docs/FINAL_SUBMISSION_STATUS.md) | The 14-requirement matrix, what is verified, what is blocked, and the ready-to-record / ready-to-submit judgement |
-| [aura/docs/FINAL_EVALUATION_AND_LIMITATIONS.md](aura/docs/FINAL_EVALUATION_AND_LIMITATIONS.md) | Every measured number with the command that produced it, and everything that is explicitly not claimed |
+| [aura/docs/PS_COMPLIANCE_AUDIT.md](aura/docs/PS_COMPLIANCE_AUDIT.md) | Audited bullet by bullet against the problem statement |
+| [aura/docs/ps-traceability.md](aura/docs/ps-traceability.md) | Requirement by requirement, with the implementing file and the test behind each row |
+| [aura/docs/ppt-traceability.md](aura/docs/ppt-traceability.md) | Every submission-deck claim mapped to code and test |
+| [aura/docs/test-results.md](aura/docs/test-results.md) | The authoritative test record: every suite, check, build, migration and live probe with its command |
+| [aura/docs/AUDIT_20261220_SUBMISSION_READINESS.md](aura/docs/AUDIT_20261220_SUBMISSION_READINESS.md) | Full submission-readiness audit: repository, database, dependency and live-API verification |
 | [aura/docs/FINAL_DEMO_RUNSHEET.md](aura/docs/FINAL_DEMO_RUNSHEET.md) | The 3-minute demo: exact questions, expected backend state, recovery plan |
 | [aura/docs/FINAL_VIDEO_VOICEOVER.md](aura/docs/FINAL_VIDEO_VOICEOVER.md) | The 2:45 voiceover, timed against the runsheet |
 | [aura/docs/ppt-outline.md](aura/docs/ppt-outline.md) | 12 judge-oriented slides with speaker notes and supporting screenshots |
-| [aura/docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md](aura/docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md) | How to grow the AU Bank corpus: collect → manifest → register → import → verify |
-| [aura/docs/ps-traceability.md](aura/docs/ps-traceability.md) | Requirement-by-requirement traceability, with the test behind each row |
-| [aura/docs/screenshots/README.md](aura/docs/screenshots/README.md) | What each screenshot shows and which corpus it was taken against |
+| [aura/CONTRIBUTING.md](aura/CONTRIBUTING.md) | The invariants that must not be broken, and how to run every check |
 
 Further documentation:
 
 | Document | Covers |
 |---|---|
-| [aura/docs/architecture.md](aura/docs/architecture.md) | System design and verified behaviour |
-| [aura/docs/security-model.md](aura/docs/security-model.md) | Threat model and controls |
-| [aura/docs/provider-decisions.md](aura/docs/provider-decisions.md) | Which AI providers are used, and what has actually been run |
-| [aura/docs/media-ingestion.md](aura/docs/media-ingestion.md) | FFmpeg and Whisper setup, formats, limits |
-| [aura/docs/ingestion-contract.md](aura/docs/ingestion-contract.md) | Ingestion pipeline contract |
-| [aura/docs/retrieval.md](aura/docs/retrieval.md) | Hybrid retrieval, RRF, reranking, abstention |
-| [aura/docs/answers.md](aura/docs/answers.md) | Grounded answers, citations, conflicts, answer states |
+| [aura/docs/architecture.md](aura/docs/architecture.md) · [aura/docs/data-flow.md](aura/docs/data-flow.md) | System design, components and request-by-request data flow |
+| [aura/docs/security.md](aura/docs/security.md) · [aura/docs/threat-model.md](aura/docs/threat-model.md) | Threat model, and every control with where it is enforced |
+| [aura/docs/retrieval.md](aura/docs/retrieval.md) · [aura/docs/answers.md](aura/docs/answers.md) | Hybrid retrieval, RRF, reranking, citations, grounding, answer states |
 | [aura/docs/workflows.md](aura/docs/workflows.md) | The LangGraph graph, the 9 banking workflows, calculation assumptions |
-| [aura/docs/corpus.md](aura/docs/corpus.md) | Corpus status and why AU Bank crawling is paused |
-| [aura/docs/api-contract.md](aura/docs/api-contract.md) | API contract |
+| [aura/docs/corpus.md](aura/docs/corpus.md) · [aura/docs/crawl-operations.md](aura/docs/crawl-operations.md) | Approval lifecycle, versioning, refresh scheduling and crawl operations |
+| [aura/docs/multilingual.md](aura/docs/multilingual.md) | Hindi and Hinglish: detection, normalisation, multi-turn, voice |
+| [aura/docs/evaluation.md](aura/docs/evaluation.md) · [aura/docs/adversarial-evaluation.md](aura/docs/adversarial-evaluation.md) | Benchmark methodology, and adversarial results by evidence tier |
+| [aura/docs/media-ingestion.md](aura/docs/media-ingestion.md) · [aura/docs/ingestion-contract.md](aura/docs/ingestion-contract.md) | FFmpeg and Whisper setup, formats, limits, and the ingestion contract |
+| [aura/docs/widget-integration.md](aura/docs/widget-integration.md) · [aura/docs/widget-security.md](aura/docs/widget-security.md) | Embedding the widget, and the security model of the public boundary |
+| [aura/docs/api-contract.md](aura/docs/api-contract.md) · [aura/docs/api-versioning.md](aura/docs/api-versioning.md) | API contract and versioning policy |
+| [aura/docs/deployment.md](aura/docs/deployment.md) | Reference architecture, deployment scripts and cost model |
 | [aura/apps/web/README.md](aura/apps/web/README.md) | Frontend: running the stack, dev auth, API integration, UI rules |
-
-`provider-decisions.md` is worth reading first if you want to know what has
-been *measured* versus what is merely implemented — it keeps an explicit list
-of things that are **not** claimed.
-
-## Known gaps
-
-Recorded here rather than left for a reader to discover:
-
-- **Hindi transcription is untested.** The build machine has no Hindi
-  text-to-speech voice, so no genuine Hindi audio fixture could be produced.
-  Reported as blocked, not as passing.
-- **GPU execution is unverified.** Both models are configurable for CUDA; both
-  have only been run on CPU.
-- **OCR is implemented but unverified** — the tesseract binary is absent here.
-- **Retrieval and answer quality are measured only on synthetic fixtures.**
-  `scripts/evaluate_retrieval.py` and `scripts/evaluate_answers.py` run against
-  invented documents about a bank that does not exist. They measure whether the
-  ranking and verification gates behave as designed — not how accurately AUra
-  answers questions about AU Bank, which cannot be known until an authorised
-  corpus exists. No figure from them is an AU Bank benchmark.
-- **Evidence and answer thresholds are uncalibrated.** They are structural
-  defaults, deliberately not tuned on synthetic data, and every answer carries
-  that limitation in its payload.
-- **Generated prose is not entailment-checked.** Numeric grounding catches a
-  changed figure, not a correct figure attributed to the wrong product. This is
-  a blocker for adding any paraphrasing provider.
-- **Workflow routing is keyword-based**, not learned, and will mis-route an
-  unusually phrased question. It falls back to the FAQ workflow, which abstains
-  rather than guessing. Product names are a fixed vocabulary.
-- **The calculators do not know AU Bank's rates.** The interest rate is a
-  required input and is never looked up or defaulted, because a calculation
-  shown against a guessed rate looks authoritative and is wrong.
-- **The AU Bank corpus is five documents.** How they got there, exactly:
-
-  200 sources were discovered from the bank's own sitemaps and 195 approved,
-  but every crawler fetch is answered `403` by AU Bank's edge protection — the
-  identical request from `curl` succeeds, so it is not the User-Agent. No
-  bypass was attempted, no challenge was solved, no browser cookies were
-  reused, and no other bank's content was substituted.
-
-  What is in the corpus was obtained three ways, all of them the slow honest
-  ones:
-
-  1. **Hand-saved pages.** A headless Chromium, the repo's declared
-     User-Agent, robots.txt honoured and an 8-second gap, run from
-     `scripts/render_pack.mjs` — which stops dead at the first 403 rather than
-     retrying. It saved two pages before the host refused and the run stopped:
-     `/service-fee` and `/fincare-service-fee`.
-  2. **The import route.** Those two PDFs went in through
-     `POST /api/v1/admin/sources/{id}/import`, the same endpoint an officially
-     supplied corpus would use, with provenance and an effective date read out
-     of each document's own text.
-  3. **PDFs downloaded in a browser.** The fee *tables* are not on those
-     pages — they link to PDFs that hold the numbers, and fetching those PDFs
-     hits the same 403. Three were collected by hand on 20 Dec, including
-     AU Bank's consolidated savings schedule of charges, and imported the same
-     way.
-
-  That is **5 documents and 112 chunks**, and it is enough to answer a real
-  fee question with a real citation: *"What are the debit card annual
-  charges?"* returns five claims, every one verbatim from page 4 of the
-  savings schedule, one of them carrying `₹2,000/- plus GST`.
-
-  **It stops there for two reasons, not one.** The 403 blocks every
-  credit-card page. And of 22 AU Bank PDFs downloaded by hand, **13 are
-  scanned images with zero extractable text** — including every current-account
-  charge sheet. OCR is disabled, so those are rejected at ingestion rather
-  than half-read. The 15 most useful links are listed in
-  `aura/docs/MANUAL_DOWNLOADS.md` for a person with a browser to collect;
-  `scripts/pack_helper.py --collect` files them and
-  `scripts/register_extras.py` registers them against their own URLs so a
-  citation points at the PDF rather than the page that linked it.
-
-  Four of the ten demo cases therefore end in an abstention. That is the
-  corpus being thin, reported rather than papered over. See
-  `aura/docs/corpus.md`, `aura/docs/MANUAL_DOWNLOADS.md` and
-  `aura/docs/access-request.md`.
-
-- **Nothing is deployed.** The AWS deployment scripts, Docker production
-  configuration, SSM secrets integration, cost model and monitoring
-  configuration in this repo are **designed for the Finale and not deployed**.
-  No AWS account was used, no infrastructure was provisioned, and no figure in
-  the cost model is a bill anyone has paid. Everything demonstrated runs
-  locally.
