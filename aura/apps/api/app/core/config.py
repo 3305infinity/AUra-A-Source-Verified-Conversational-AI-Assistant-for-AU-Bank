@@ -422,6 +422,14 @@ class Settings(BaseSettings):
     # How many results the caller actually gets.
     retrieval_top_k: Annotated[int, Field(ge=1, le=100)] = 10
     retrieval_max_query_chars: Annotated[int, Field(ge=1, le=4096)] = 512
+    # Correct misspelled query words against the corpus's own vocabulary before
+    # retrieving. On by default: without it a typo produces an abstention that
+    # claims the corpus does not cover something it does, which is a worse
+    # failure than the typo. It cannot invent vocabulary — only words present
+    # in a currently-visible approved document can ever be suggested — and it
+    # appends rather than substitutes, so it cannot change what was asked.
+    # See `services/retrieval/spelling.py`.
+    retrieval_spelling_correction: bool = True
 
     # --- Reranking (Phase 3) --------------------------------------------------
     # `disabled` is the default because the weights are a separate ~2.2 GB

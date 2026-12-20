@@ -35,6 +35,7 @@ from app.schemas.retrieval import (
     RetrievalQuery,
     RetrievalResponse,
     RetrievalStatsRead,
+    SpellingCorrectionRead,
 )
 from app.services.retrieval.base import RetrievalError
 from app.services.retrieval.evidence import Evidence
@@ -114,6 +115,14 @@ def _to_response(result: ServiceResponse) -> RetrievalResponse:
             fused_results=result.fused_count,
             returned=len(result.evidence),
         ),
+        spelling_corrections=[
+            SpellingCorrectionRead(
+                typed=correction.typed,
+                corrected=correction.corrected,
+                distance=correction.distance,
+            )
+            for correction in result.spelling_corrections
+        ],
     )
 
 

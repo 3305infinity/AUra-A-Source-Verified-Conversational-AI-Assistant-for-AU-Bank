@@ -103,6 +103,20 @@ class EvidenceAssessmentRead(AuraModel):
     thresholds_calibrated: bool
 
 
+class SpellingCorrectionRead(AuraModel):
+    """One misspelled word and the corpus word it was corrected to.
+
+    Surfaced so an interface can tell the reader *"showing results for annual
+    charge"* rather than silently answering a different question than the one
+    they typed. `corrected` is always a word that occurs in a document this
+    caller is allowed to retrieve — nothing here comes from a dictionary.
+    """
+
+    typed: str
+    corrected: str
+    distance: int
+
+
 class RerankingRead(AuraModel):
     """What the reranking stage did, including not running."""
 
@@ -122,8 +136,12 @@ class RetrievalStatsRead(AuraModel):
 
 
 class RetrievalResponse(AuraModel):
+    #: Echoes the question as asked. Spelling corrections are reported in
+    #: `spelling_corrections`, never spliced into this field.
     query: str
     evidence: list[EvidenceRead]
     assessment: EvidenceAssessmentRead
     reranking: RerankingRead
     stats: RetrievalStatsRead
+    #: Empty unless a word was corrected against the corpus vocabulary.
+    spelling_corrections: list[SpellingCorrectionRead] = Field(default_factory=list)

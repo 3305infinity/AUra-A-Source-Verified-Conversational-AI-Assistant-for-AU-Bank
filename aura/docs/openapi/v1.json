@@ -3922,6 +3922,13 @@
           "reranking": {
             "$ref": "#/components/schemas/RerankingRead"
           },
+          "spelling_corrections": {
+            "items": {
+              "$ref": "#/components/schemas/SpellingCorrectionRead"
+            },
+            "title": "Spelling Corrections",
+            "type": "array"
+          },
           "stats": {
             "$ref": "#/components/schemas/RetrievalStatsRead"
           }
@@ -4471,6 +4478,31 @@
           "error_message"
         ],
         "title": "SourceVersionRead",
+        "type": "object"
+      },
+      "SpellingCorrectionRead": {
+        "additionalProperties": false,
+        "description": "One misspelled word and the corpus word it was corrected to.\n\nSurfaced so an interface can tell the reader *\"showing results for annual\ncharge\"* rather than silently answering a different question than the one\nthey typed. `corrected` is always a word that occurs in a document this\ncaller is allowed to retrieve — nothing here comes from a dictionary.",
+        "properties": {
+          "corrected": {
+            "title": "Corrected",
+            "type": "string"
+          },
+          "distance": {
+            "title": "Distance",
+            "type": "integer"
+          },
+          "typed": {
+            "title": "Typed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "typed",
+          "corrected",
+          "distance"
+        ],
+        "title": "SpellingCorrectionRead",
         "type": "object"
       },
       "SuggestionRead": {

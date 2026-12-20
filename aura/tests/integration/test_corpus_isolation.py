@@ -508,3 +508,76 @@ class TestSyntheticFixturesStayInTests:
         for document in DOCUMENTS:
             if document.source_url:
                 assert "testbank.invalid" in document.source_url
+
+
+class TestTheSpellingVocabularyObeysTheSameVisibilityRule:
+    """A correction may only ever suggest a word the caller could have read.
+
+    The spell corrector widens a retrieval query, so the set of words it can
+    reach is a disclosure surface in its own right. If the vocabulary were
+    gathered with a plain `SELECT ... FROM chunks`, a correction could confirm
+    that another tenant's document contains "Eternity" — small, but a leak of
+    exactly the kind this module exists to make unrepresentable.
+
+    `CorpusVocabulary` therefore runs the same `visible_chunk_predicate` as the
+    retrievers. These tests hold it to that, against content that is genuinely
+    present in the table and genuinely unreadable by the caller.
+    """
+
+    async def test_an_unapproved_upload_contributes_no_vocabulary(
+        self,
+        db_session,  # type: ignore[no-untyped-def]
+        answerable_settings,  # type: ignore[no-untyped-def]
+    ) -> None:
+        from app.services.retrieval.spelling import CorpusVocabulary, reset_vocabulary_cache
+
+        reset_vocabulary_cache()
+        corpus = await load_synthetic_corpus(
+            db_session,
+            answerable_settings,
+            subject="vocab_submission_owner",
+            documents=(UNAPPROVED_UPLOAD,),
+        )
+
+        development = await CorpusVocabulary(db_session, CorpusMode.development).words(
+            corpus.owner.id
+        )
+        reset_vocabulary_cache()
+        submission = await CorpusVocabulary(db_session, CorpusMode.submission).words(
+            corpus.owner.id
+        )
+
+        # The control: without it, a vocabulary that is empty for both reasons
+        # would look like a passing test.
+        assert "fictional" in development
+        assert "fictional" not in submission
+
+    async def test_one_tenants_words_never_reach_another(
+        self,
+        db_session,  # type: ignore[no-untyped-def]
+        answerable_settings,  # type: ignore[no-untyped-def]
+    ) -> None:
+        from app.services.retrieval.spelling import CorpusVocabulary, reset_vocabulary_cache
+
+        reset_vocabulary_cache()
+        theirs = await load_synthetic_corpus(
+            db_session,
+            answerable_settings,
+            subject="vocab_tenant_a",
+            documents=(AUTHORISED_SOURCE,),
+        )
+        mine = await load_synthetic_corpus(
+            db_session,
+            answerable_settings,
+            subject="vocab_tenant_b",
+            documents=(UNAPPROVED_UPLOAD,),
+        )
+
+        vocabulary = CorpusVocabulary(db_session, CorpusMode.development)
+        theirs_words = await vocabulary.words(theirs.owner.id)
+        reset_vocabulary_cache()
+        mine_words = await vocabulary.words(mine.owner.id)
+
+        assert "maintenance" in theirs_words
+        assert "quarterly" in theirs_words
+        assert "quarterly" not in mine_words

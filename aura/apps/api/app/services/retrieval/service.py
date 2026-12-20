@@ -56,6 +56,11 @@ from app.services.retrieval.fusion import FusedCandidate, reciprocal_rank_fusion
 from app.services.retrieval.keyword import KeywordRetriever
 from app.services.retrieval.rerank.base import Reranker, RerankError, RerankOutcome
 from app.services.retrieval.rerank.factory import get_reranker
+from app.services.retrieval.spelling import (
+    CorpusVocabulary,
+    SpellingCorrection,
+    correct_spelling,
+)
 
 logger = get_logger(__name__)
 
@@ -79,6 +84,13 @@ class RetrievalResponse:
     keyword_count: int
     dense_count: int
     fused_count: int
+    #: Misspelled words that were corrected against the corpus vocabulary
+    #: before searching. Empty on the overwhelming majority of questions.
+    #: Reported rather than applied silently: a reader who gets results for
+    #: "annual charge" after typing "anual chrge" is owed the reason, and an
+    #: operator debugging an odd result set needs to see that the query the
+    #: index saw was not the query that was typed.
+    spelling_corrections: tuple[SpellingCorrection, ...] = ()
 
 
 class RetrievalService:
@@ -107,6 +119,11 @@ class RetrievalService:
             corpus_mode=self._corpus_mode,
         )
         self._reranker = reranker if reranker is not None else get_reranker(settings)
+        self._vocabulary = (
+            CorpusVocabulary(session, self._corpus_mode)
+            if settings.retrieval_spelling_correction
+            else None
+        )
 
     @property
     def thresholds(self) -> SufficiencyThresholds:
@@ -167,6 +184,33 @@ class RetrievalService:
                 fused_count=0,
             )
 
+        # Rescue a misspelled question before either retriever sees it. This
+        # sits here, above both, because a typo defeats keyword and dense
+        # search alike and the correction has to reach the embedding too — a
+        # fix applied only to the tsquery would leave half the hybrid broken.
+        #
+        # `search_query` is a second variable rather than a reassignment of
+        # `query` on purpose. `RetrievalResponse.query` is part of the API
+        # contract and has always echoed back what the caller asked; a reader
+        # comparing their question to the response must not find words they
+        # never typed spliced into it. Only `search_query` is widened, exactly
+        # as the multilingual augmentation is one layer up.
+        corrections: tuple[SpellingCorrection, ...] = ()
+        search_query = query
+        if self._vocabulary is not None:
+            correction = correct_spelling(query, await self._vocabulary.words(owner_id))
+            if correction.was_corrected:
+                search_query = correction.corrected[: settings.retrieval_max_query_chars]
+                corrections = correction.corrections
+                logger.info(
+                    "retrieval_spelling_corrected",
+                    # Corpus vocabulary and the token it replaced — banking
+                    # words, not personal data. Logged because a correction
+                    # changes which documents can be found, and a retrieval
+                    # decision nobody can reconstruct is not auditable.
+                    corrected=[f"{c.typed}->{c.corrected}" for c in corrections],
+                )
+
         # Embed first, then query. The two searches are NOT run concurrently:
         # they share one `AsyncSession`, and a session is not safe for
         # concurrent use — `asyncio.gather` over both raises "this session is
@@ -175,8 +219,8 @@ class RetrievalService:
         # which is a real cost for a small gain, because the expensive step is
         # model inference and that is already done by this point. The two SQL
         # round-trips that remain are cheap and indexed.
-        query_embedding = await self._dense.embed(query)
-        keyword_results = await self._keyword.search(query, owner_id, limit=keyword_limit)
+        query_embedding = await self._dense.embed(search_query)
+        keyword_results = await self._keyword.search(search_query, owner_id, limit=keyword_limit)
         dense_results = await self._dense.search_with_embedding(
             query_embedding, owner_id, limit=dense_limit
         )
@@ -198,13 +242,18 @@ class RetrievalService:
                 keyword_count=len(keyword_results),
                 dense_count=len(dense_results),
                 fused_count=0,
+                spelling_corrections=corrections,
             )
 
         # Hydrate before reranking: the model needs the passage text. Only the
         # shortlist is fetched, never the full candidate pool.
         rows = await self._hydrate(shortlist, owner_id)
 
-        reranking = await self._maybe_rerank(query, shortlist, rows, limit=top_k)
+        # The corrected form, not the typed one: the cross-encoder scores
+        # (query, passage) pairs, and scoring a misspelled query against the
+        # passages a corrected query found would undo the correction at the
+        # last stage.
+        reranking = await self._maybe_rerank(search_query, shortlist, rows, limit=top_k)
 
         ordered = self._final_order(shortlist, reranking, top_k)
         evidence = tuple(
@@ -233,6 +282,7 @@ class RetrievalService:
             keyword_count=len(keyword_results),
             dense_count=len(dense_results),
             fused_count=len(fused),
+            spelling_corrections=corrections,
         )
 
     # ------------------------------------------------------------------ #

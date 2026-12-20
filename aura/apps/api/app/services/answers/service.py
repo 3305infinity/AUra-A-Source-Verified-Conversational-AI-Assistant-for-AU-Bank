@@ -35,7 +35,9 @@ its own separation discipline; `docs/answers.md` records that requirement.
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -84,6 +86,7 @@ from app.services.retrieval.service import (
     RetrievalResponse,
     RetrievalService,
 )
+from app.services.retrieval.spelling import SpellingCorrection
 
 logger = get_logger(__name__)
 
@@ -97,6 +100,54 @@ __all__ = ["AnswerRequest", "AnswerResponse", "AnswerService"]
 #: has to be in the user's language. See `answers/messages.py`.
 def _standing_limitation(language: Language) -> str:
     return for_language(MessageKey.STANDING_LIMITATION, language)
+
+
+def _with_corrections(question: str, corrections: Sequence[SpellingCorrection]) -> str:
+    """Rewrite misspelled words to the corpus spelling, for sentence selection.
+
+    Substituting, where retrieval appends — and the difference is not an
+    inconsistency, it is the measured behaviour of the two stages.
+
+    Retrieval ORs its terms, so an extra term can only add candidates:
+    appending is free there and strictly safer. The provider's relevance guard
+    does the opposite. It requires a sentence to cover at least half of the
+    question's terms, so every term counts towards a *denominator* — and a
+    misspelled token is a term no document can ever contain. Appending the
+    correction next to the typo left both in the basis, which raised the bar
+    while leaving the achievable coverage unchanged:
+
+        "wat is the anual chrge on debit crd annual charge"
+        basis    : wat, anual, chrge, debit, crd, annual, charge  → 7 terms
+        required : 4
+        best any sentence can reach: debit, annual, charge        → 3
+
+    Measured: that abstained over evidence retrieval had already ranked first,
+    which is the exact failure `_relevance_tokens` was written to stop for
+    Devanagari questions. Replacing the typo instead leaves five terms, needs
+    three, and the sentence carrying the figure reaches three.
+
+    This is safe precisely because of what the corrector refuses to do: it
+    only rewrites a token no corpus document contains, only to a word a corpus
+    document does contain, and only when exactly one candidate is closest. A
+    word the user actually meant is never touched, so no substitution here can
+    change what was asked.
+
+    The user's question is not modified. This string reaches sentence
+    selection and nothing else — what is stored, displayed, scope-checked and
+    validated downstream remains what was typed.
+    """
+    if not corrections:
+        return question
+
+    rewritten = question
+    for correction in corrections:
+        rewritten = re.sub(
+            rf"\b{re.escape(correction.typed)}\b",
+            correction.corrected,
+            rewritten,
+            flags=re.IGNORECASE,
+        )
+    return rewritten
 
 
 #: What the user is told when retrieval abstains, keyed on why.
@@ -245,7 +296,23 @@ class AnswerService:
             retrieval.evidence[: self._settings.answer_max_evidence]
         )
 
-        draft, failure = await self._draft_with_retries(question, evidence, language)
+        # The same lesson the Devanagari case taught, in a second language:
+        # English with typos. Retrieval now rescues "wat is the anual chrge on
+        # debit crd" — measured, `sufficient` strength and the right chunk
+        # first — but the extractive provider selects sentences by lexical
+        # overlap with the question, and `anual` overlaps nothing in a document
+        # that says `annual`. The passage was retrieved and then could not be
+        # quoted, which surfaced as "insufficient evidence" over evidence that
+        # was sitting right there.
+        #
+        # So the corrections retrieval already made are carried into the
+        # drafting question too. Only sentence *selection* sees this. The
+        # question that is stored, displayed, scope-checked and validated
+        # below is untouched, and the provider still cannot emit a token that
+        # is not already in an approved document.
+        drafting_question = _with_corrections(question, retrieval.spelling_corrections)
+
+        draft, failure = await self._draft_with_retries(drafting_question, evidence, language)
         if draft is None:
             return AnswerResponse(
                 answer=self._refusal(AnswerState.GENERATION_FAILED, failure, language),
