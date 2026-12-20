@@ -12,6 +12,7 @@ import { RetrievalAssessment } from './RetrievalAssessment'
 import { SafeHandoff } from './SafeHandoff'
 import { UnansweredAspects } from './UnansweredAspects'
 import { presentationFor } from './answerState'
+import { labelContradictsScript } from './answerScript'
 
 /**
  * A complete grounded answer.
@@ -55,6 +56,16 @@ export function AnswerCard({
   const { answer, retrieval_assessment: assessment } = response
   const presentation = presentationFor(answer.state)
   const hasClaims = answer.claims.length > 0
+
+  // The backend reports the language the answer was *composed for*, not the
+  // script its text is in. The extractive provider quotes English documents
+  // verbatim for a Hindi question and still reports `hi`, so the mismatch
+  // notice below -- which compares requested against received -- stays silent
+  // on exactly the case a reader most needs told about.
+  const quotesContradictLabel = labelContradictsScript(answer.language, [
+    answer.text,
+    ...answer.claims.map((claim) => claim.text),
+  ])
 
   return (
     <div className="space-y-3">
@@ -104,7 +115,11 @@ export function AnswerCard({
         </div>
       )}
 
-      <LanguageMismatchNotice requested={requestedLanguage} received={answer.language} />
+      <LanguageMismatchNotice
+        requested={requestedLanguage}
+        received={answer.language}
+        quotesContradictLabel={quotesContradictLabel}
+      />
       <LimitationsNote limitations={answer.limitations} language={answer.language} />
       <RetrievalAssessment assessment={assessment} />
 

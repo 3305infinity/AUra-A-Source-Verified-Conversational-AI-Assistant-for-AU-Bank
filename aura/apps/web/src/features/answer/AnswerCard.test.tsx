@@ -392,6 +392,50 @@ describe('AnswerCard', () => {
       expect(screen.getByText(/2 proposed statements were discarded/)).toBeInTheDocument()
     })
 
+    it('does not pass English quotations off as a Hindi answer', () => {
+      // The live failure: asked in Hindi, the extractive provider quotes an
+      // English schedule of charges verbatim and the response still reports
+      // `language: "hi"`. Requested and received both being "hi", the ordinary
+      // mismatch notice stays silent on exactly this case.
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              language: 'hi',
+              text: 'Debit Card annual charges are levied on the issuance date.',
+              claims: [
+                makeClaim({ text: 'Debit Card annual charges are levied on the issuance date.' }),
+              ],
+            }),
+          })}
+          requestedLanguage="hi"
+        />,
+      )
+
+      expect(screen.getByText(/quoted from documents published in English/)).toBeInTheDocument()
+      // The quotation itself is untouched -- nothing is translated or hidden.
+      expect(
+        screen.getByText(/Debit Card annual charges are levied on the issuance date/),
+      ).toBeInTheDocument()
+    })
+
+    it('says nothing when the Hindi answer really is in Hindi', () => {
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              language: 'hi',
+              text: 'बचत खाते पर सेवा शुल्क लागू होते हैं।',
+              claims: [makeClaim({ text: 'बचत खाते पर सेवा शुल्क लागू होते हैं।' })],
+            }),
+          })}
+          requestedLanguage="hi"
+        />,
+      )
+
+      expect(screen.queryByText(/quoted from documents published in English/)).not.toBeInTheDocument()
+    })
+
     it('always shows backend limitations', () => {
       render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
 
