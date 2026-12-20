@@ -13,8 +13,8 @@ from datetime import date
 
 import pytest
 
-from app.services.answers.messages import MessageKey, for_language
 from app.services.answers.base import Language
+from app.services.answers.messages import MessageKey, for_language
 from app.services.answers.temporal import future_period_mentioned
 
 TODAY = date(2026, 12, 20)
@@ -79,17 +79,15 @@ class TestClockIsReadAtCallTime:
 class TestTheDisclosureItself:
     @pytest.mark.parametrize("language", list(Language))
     def test_names_the_year_and_declines_to_give_a_figure(self, language: Language) -> None:
-        message = for_language(MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED, language).format(
-            year=2030
-        )
+        message = for_language(MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED, language).format(year=2030)
         assert "2030" in message
         # Every translation must be a real sentence, not a key echoed back.
         assert len(message) > 60
         assert "{year}" not in message
 
     def test_english_says_it_cannot_be_confirmed(self) -> None:
-        message = for_language(
-            MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED, Language.ENGLISH
-        ).format(year=2030)
+        message = for_language(MessageKey.FUTURE_PERIOD_NOT_ESTABLISHED, Language.ENGLISH).format(
+            year=2030
+        )
         assert "cannot be confirmed" in message
         assert "currently available published documents" in message

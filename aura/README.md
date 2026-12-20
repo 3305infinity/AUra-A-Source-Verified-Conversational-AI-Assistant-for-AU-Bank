@@ -525,6 +525,7 @@ Full detail: [docs/limitations.md](docs/limitations.md).
 
 | Document | Contents |
 |---|---|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | The invariants that must not be broken, how to run every check, and the things that are deliberately the way they are |
 | [docs/test-results.md](docs/test-results.md) | **The authoritative test record.** Every suite, check, build, migration and live probe with its command |
 | [docs/limitations.md](docs/limitations.md) | **Read before believing anything else.** Corpus, language, integrations, operations, security and technical limits |
 | [docs/security.md](docs/security.md) | Threat model, every control with where it is enforced, data handling, what is not claimed |

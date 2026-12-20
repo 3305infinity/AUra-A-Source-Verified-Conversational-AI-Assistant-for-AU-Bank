@@ -162,6 +162,59 @@ what `_not_a_reserved_test_domain` claims and what this confirms.
 
 ---
 
+## D2. Repository and database audit
+
+Run after the fixes above. Every row is a query or a script that was executed,
+not a file that was read.
+
+### Database integrity
+
+| Check | Result |
+|---|---|
+| Orphan chunks (no document) | **0** |
+| Chunks whose owner differs from their document's | **0** |
+| `COMPLETED` documents with no chunks | **0** |
+| Sources with more than one `ACTIVE` version | **0** — no superseded version can compete with a live one |
+| Duplicate `canonical_url` across sources | **0** |
+| Documents sharing a `content_hash` | **0** — deduplication is holding |
+| Chunks with no embedding | **0** of 116 |
+
+### Embedding consistency
+
+Two model identities exist in the table, which looked like a defect and is
+not:
+
+| Model | Revision | Dim | Normalised | Rows | Documents |
+|---|---|---|---|---|---|
+| `BAAI/bge-m3` | `5617a9f6…` (pinned) | 1024 | yes | 114 | every AU Bank document |
+| `fake-deterministic-v1` | `fake-v1` | 1024 | yes | 2 | `SAMPLE-NOT-AU-BANK-fee-schedule.md` only |
+
+Every real document is embedded with the one pinned revision. The only fake
+vectors belong to the synthetic fixture, which submission mode already
+excludes — so no retrievable chunk is embedded with a different model from
+the query.
+
+### Dead code and dependencies
+
+| Check | Result |
+|---|---|
+| Python modules under `apps/api/app` with no inbound reference | **none** |
+| Unreferenced frontend/widget modules | **none** (`vite-env.d.ts` and `iife.ts` are an ambient declaration and a build entry) |
+| Runtime Python dependencies never imported | **none that are not deliberate**. `uvicorn` (CLI), `asyncpg` and `greenlet` (SQLAlchemy), `h2` (httpx ALPN), `kombu` and `python-dateutil` (direct pins that stop a transitive resolver picking an incompatible version), `python-multipart` (FastAPI form parsing) — each already carries its rationale in `pyproject.toml` |
+| Frontend runtime dependencies unreferenced in source | **none** of 7 |
+| Widget runtime and peer dependencies | **zero**, confirming the claim made for it |
+| Tracked build artefacts, `__pycache__`, logs | **none** across 683 tracked files |
+
+### Evaluation suite
+
+`python scripts/evaluate.py --help` runs, and the documented flags in
+`docs/evaluation.md` match the parser. Its own help text carries the
+disclaimer that results are reported per provenance and are **not** an AU Bank
+benchmark. The run writes fixture rows inside a transaction that is always
+rolled back, and never touches conversations, messages or feedback.
+
+---
+
 ## E. Security report
 
 Full detail: [`security.md`](security.md).
