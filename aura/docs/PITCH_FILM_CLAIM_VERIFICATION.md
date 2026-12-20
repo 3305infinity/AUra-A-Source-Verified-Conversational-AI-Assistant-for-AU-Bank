@@ -68,7 +68,7 @@ product does; do not say it is secure.
 
 | Claim | Why not |
 |---|---|
-| "3,000+ pages indexed" | **5 documents, 112 chunks** are indexed. 3,394 URLs were *discovered and classified*; no page content was ever fetched from them. The scale design exists; the scale does not. |
+| "3,000+ pages indexed" | **3 documents, 84 chunks** are retrievable (5 imported, 2 withdrawn). 3,394 URLs were *discovered and classified*; no page content was ever fetched from them. The scale design exists; the scale does not. |
 | Any AU Bank answer-accuracy percentage | No authorised evaluation against AU Bank ground truth has been run. The evaluation set that exists is largely synthetic fixtures, and synthetic results say nothing about AU Bank. |
 | "Production ready" / "deployed" | Nothing is deployed. No AWS resource exists. The deployment path is written and unexecuted. |
 | Concurrency, throughput or uptime figures | The only load test is a laptop running the load generator against itself. Local numbers are not production numbers. |

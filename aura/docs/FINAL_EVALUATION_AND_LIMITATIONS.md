@@ -266,7 +266,7 @@ across the ten demo cases.
 ### 4b. Re-measured 20 Dec 2026, on the real corpus
 
 The run above was taken with **4 chunks** indexed. Repeated against the
-imported corpus (**112 chunks**, submission mode), same machine, with
+imported corpus (**84 chunks retrievable**, submission mode), same machine, with
 concurrency taken higher:
 
 | Concurrency | Requests | Errors | p50 | p90 | p95 | Throughput |
@@ -299,7 +299,7 @@ not a capacity figure for anything.**
 
 ## 5. The corpus — the blocker, stated plainly
 
-The AU Bank corpus available to this build is **5 documents, 112 chunks**, all
+The AU Bank corpus available to this build is **3 documents, 84 chunks** (5 imported, 2 withdrawn), all
 collected by hand from `www.au.bank.in`:
 
 | Document | Chunks |

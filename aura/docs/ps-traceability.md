@@ -36,7 +36,7 @@ HTTP 403 from the bank's edge. Working around that would mean defeating a bot
 control, which is out of bounds. Five documents were collected by hand and
 imported on 20 Dec 2026 — `/service-fee`, `/fincare-service-fee` and three
 linked PDFs including the consolidated savings schedule of charges — so the
-corpus holds **5 AU Bank documents and 112 chunks**. Enough to prove grounding
+corpus holds **3 retrievable AU Bank documents and 84 chunks** — 5 were imported, and 2 printed web pages had approval withdrawn because their text was site navigation rather than a published schedule. Enough to prove grounding
 and citation end to end on authorised content, and nothing like enough to
 measure accuracy.
 

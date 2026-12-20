@@ -75,6 +75,6 @@ three more documents were imported on 20 Dec 2026 and reflects what the
 corpus answers now. Use that one to record.
 
 The corpus decides cases 1–4. Run `GET /api/v1/corpus/status` and check
-`authorised_documents`: it is now **5, with 112 chunks**. Cases that abstained
+`authorised_documents`: it is now **3, with 84 chunks** (5 were imported; 2 printed web pages had approval withdrawn). Cases that abstained
 when this file was written may now answer, **with a citation to the PDF's own
 URL** — and if any answers *without* one, stop the demo and say so.

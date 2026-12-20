@@ -44,7 +44,7 @@ as a faint background if a visual is needed.
    the bank's edge. `robots.txt` permits the crawl; the block is bot
    management. Bypassing it was out of bounds and was not attempted.
 2. **Five documents were obtained by hand** and imported through the same
-   route an official corpus would use — 112 chunks, including AU Bank's
+   route an official corpus would use — 112 chunks, of which **84 are retrievable today** (two printed web pages had approval withdrawn), including AU Bank's
    consolidated savings schedule of charges. Of 22 PDFs downloaded, **13 were
    scanned images with no extractable text** and could not be used.
 3. **Therefore AU Bank answer accuracy is NOT ESTABLISHED.** No figure in this

@@ -213,7 +213,7 @@ crawler honours robots.txt, sends an honest user agent, paces at 8 seconds and
 halts permanently on a host's first block — and that is why the corpus is
 small. We did not retry, spoof, proxy, or reuse anyone's cookies.
 
-**Corpus today: 5 documents, 112 chunks**, all from `au.bank.in`, all
+**Corpus today: 3 retrievable documents, 84 chunks** (5 imported, 2 withdrawn), all from `au.bank.in`, all
 collected by hand. Enough to answer some real fee questions with real
 citations. Not a corpus.
 
@@ -346,7 +346,7 @@ responses behind an image, instead of trusting the image.
 | `npm run build` (widget) | 38.2 kB / 12.5 kB gzip |
 | `pytest tests/api/test_supplied_import.py` | **23 passed** (21 existing + 2 new) |
 | Screenshot capture | **8 flows, 8 ok, 0 leaked, 0 failed** |
-| Corpus import | 3 documents imported, **5 authorised documents / 112 chunks** live |
+| Corpus import | 3 documents imported, **3 authorised documents / 84 chunks** live (5 imported, 2 withdrawn) |
 | Submission-mode isolation | verified live — fixture question abstains, no fixture text |
 | API exposure | `netstat` shows the API on **127.0.0.1:8000 only**; Vite on `[::1]:5173` only |
 | Secrets | only `*.env.example` tracked; `.env` git-ignored; no key material in any report |

@@ -118,7 +118,7 @@ previous report left it ambiguous.
 ### 3.2 Customer benchmark — real corpus, over HTTP
 
 38 questions, 18 categories, 40 API turns, submission mode, 5 approved
-documents / 112 chunks.
+documents / 112 chunks imported; **3 / 84 retrievable today** after two printed web pages had approval withdrawn.
 Harness [`evaluation/run_benchmark.py`](../evaluation/run_benchmark.py) ·
 full output [`evaluation/benchmark_report.md`](../evaluation/benchmark_report.md).
 
@@ -195,7 +195,7 @@ All eight captured by `scripts/capture_final_demo.mjs`: **8 ok, 0 with a
 | `e16-fcra-utilisation-savings-soc.pdf` | 13 | APPROVED | *none stored* |
 | `e17-govt-current-account-soc.pdf` | 13 | APPROVED | *none stored* |
 
-**5 approved documents, 112 chunks**, all from `www.au.bank.in`.
+**3 approved documents, 84 chunks**, all from `www.au.bank.in`. Five were imported; two printed web pages (site navigation, not a schedule) had approval withdrawn.
 
 Two synthetic documents exist and **neither is retrievable in submission
 mode**, by two independent mechanisms: `SAMPLE-NOT-AU-BANK-fee-schedule.md`
@@ -270,7 +270,7 @@ which is correct — but the film must not imply every citation carries a date.
 
 | Claim | Reality |
 |---|---|
-| "3,000+ pages indexed" | **5 documents, 112 chunks.** 3,394 URLs were discovered and classified; **no page content was ever fetched** from them. |
+| "3,000+ pages indexed" | **3 retrievable documents, 84 chunks** (5 imported, 2 withdrawn). 3,394 URLs were discovered and classified; **no page content was ever fetched** from them. |
 | Any AU Bank accuracy percentage | No AU Bank ground-truth answer set exists. The benchmark measures *behaviour*, not correctness of content. |
 | "Production ready" / "deployed" | Nothing is deployed. No AWS resource exists. |
 | Concurrency or throughput capacity | One laptop, saturating at ~3.8 rps. Not capacity. |
@@ -390,7 +390,7 @@ Run top to bottom. Every step is a thing that has actually gone wrong once.
 - [ ] Start the API **in submission mode**:
       `AURA_CORPUS_MODE=submission … uvicorn app.main:app --app-dir apps/api --port 8000`.
       Without the flag the synthetic fixtures become reachable and the film is void.
-- [ ] `curl -s localhost:8000/api/v1/corpus/status` → **5 documents, 112 chunks**.
+- [ ] `curl -s localhost:8000/api/v1/corpus/status` → **3 documents, 84 chunks**.
       If it says 7, you are not in submission mode.
 - [ ] **Warm the API with one throwaway question** and discard it. The first
       request after boot loads the embedding model and takes several seconds;
@@ -443,7 +443,7 @@ in the safe direction, deliberately.
 
 1. Submit with the §7 disclosures intact. The "must not be claimed" list is
    the reason this is submittable.
-2. State the corpus as **five documents / 112 chunks** wherever scale is
+2. State the corpus as **three retrievable documents / 84 chunks** wherever scale is
    discussed. Do not let "3,394 URLs discovered" become "3,394 pages indexed".
 3. Present **safety and coverage as two numbers**, never averaged into one
    pass rate.

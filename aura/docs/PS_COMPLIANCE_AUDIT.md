@@ -39,7 +39,7 @@ the repository, because until now nothing knew to look for them.
 
 **The single most important sentence in this audit:** the problem statement is
 written for a corpus of *more than 3,000 live pages*; AUra has **5 documents
-and 112 chunks**, because the bank's edge returns HTTP 403 to the crawler and
+and 112 chunks imported, 3 and 84 retrievable**, because the bank's edge returns HTTP 403 to the crawler and
 getting past that would mean defeating a bot control. Everything AUra does, it
 does correctly. It does it over 0.2% of the intended corpus.
 
@@ -326,7 +326,7 @@ evidence-backed cause.
 
 **Submit with these disclosures:**
 
-1. **Corpus scale.** Say "5 documents, 112 chunks." Never let "3,394 URLs
+1. **Corpus scale.** Say "3 retrievable documents, 84 chunks (5 imported, 2 withdrawn)." Never let "3,394 URLs
    discovered" become "3,394 pages indexed" — no page content was ever fetched.
 2. **No accuracy percentage.** There is no ground truth. Say "behaviour", not
    "accuracy".
