@@ -88,8 +88,17 @@ python3.11 -m venv .venv && source .venv/bin/activate   # Windows: .venv/Scripts
 pip install -e ".[dev]"
 cp .env.example .env                 # ships AURA_ANSWER_PROVIDER=extractive
 (cd apps/web && npm install)
+pip install -e ".[embeddings-local]" # sentence-transformers + torch
 python scripts/download_model.py     # BGE-M3 once, ~2.2 GB. Never at startup.
 ```
+
+**Then set `AURA_EMBEDDING_PROVIDER=bge_m3` in `.env`.** It ships as `fake` so
+that a clone starts and the test suite runs without the 2 GB download, but fake
+vectors are deterministic nonsense — retrieval returns results and they mean
+nothing. Switch it *before* indexing anything, because every vector written
+under `fake` has to be recomputed afterwards
+(`python scripts/reprocess_document.py --all-for-owner <uuid>`). Production
+refuses to start on `fake`, so this can only mislead a local evaluation.
 
 Then, to start everything:
 
@@ -462,7 +471,7 @@ actually existed five of them returned `insufficient_evidence`.
 
 ### Partial
 
-- **The AU Bank corpus — 5 documents, 112 chunks, imported by hand.** The
+- **The AU Bank corpus — 5 documents imported by hand, 3 retrievable (84 chunks).** Two printed web pages had approval withdrawn because their extracted text was site navigation, not a schedule of charges. The
   crawler has still fetched nothing (see *Blocked* below). What is in the
   corpus got there this way, and only this way:
 
