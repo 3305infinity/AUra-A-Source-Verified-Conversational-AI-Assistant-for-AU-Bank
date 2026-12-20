@@ -62,7 +62,14 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
             </p>
           )}
 
-          <div className="text-[0.9375rem] leading-7 text-ink">
+          <div
+            className="text-[0.9375rem] leading-7 text-ink"
+            title={
+              claim.continues_from_source || claim.continues_in_source
+                ? 'This quotation spans a chunk boundary, so only the retrieved part of the sentence is shown.'
+                : undefined
+            }
+          >
             {claim.verbatim && (
               <Quote
                 className="mr-1 inline h-3.5 w-3.5 -translate-y-0.5 text-ink-subtle"
@@ -70,30 +77,20 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
               />
             )}
             {claim.continues_from_source && (
-              /* An ellipsis, not a sentence. This used to read "[the source
-                 sentence starts earlier…]" in full, which on an answer whose
-                 every claim spans a chunk boundary put a line of English
-                 bracket-text above and below each one and buried the actual
-                 banking content. The fact is unchanged and still reaches a
-                 screen reader and the tooltip; it just stops shouting. */
-              <span
-                className="mr-1 text-[0.75rem] font-medium text-ink-subtle"
-                data-testid="claim-continues-from"
-                title="The quoted sentence spans a chunk boundary; its beginning is not in the retrieved text."
-              >
-                <span aria-hidden="true">…</span>
-                <span className="sr-only">The source sentence starts earlier.</span>
+              /* Said, not drawn. This was the full sentence "[the source
+                 sentence starts earlier…]", then a bare ellipsis; on an answer
+                 whose every claim spans a chunk boundary both put a mark above
+                 and below each statement, and a floating "…" tells a reader
+                 nothing anyway. The fact is unchanged and still reaches a
+                 screen reader and the hover text on the claim. */
+              <span className="sr-only" data-testid="claim-continues-from">
+                The source sentence starts earlier.
               </span>
             )}
             <ClaimText text={claim.text} />
             {claim.continues_in_source && (
-              <span
-                className="ml-1 text-[0.75rem] font-medium text-ink-subtle"
-                data-testid="claim-continues"
-                title="The quoted sentence spans a chunk boundary; only the retrieved part is shown."
-              >
-                <span aria-hidden="true">…</span>
-                <span className="sr-only">The sentence continues in the source.</span>
+              <span className="sr-only" data-testid="claim-continues">
+                The sentence continues in the source.
               </span>
             )}
           </div>

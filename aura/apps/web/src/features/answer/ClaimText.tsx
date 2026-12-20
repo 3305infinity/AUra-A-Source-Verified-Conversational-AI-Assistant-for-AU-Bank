@@ -67,7 +67,7 @@ export function ClaimText({ text }: { text: string }) {
 
   if (cells) {
     return (
-      <span className="flex flex-wrap items-baseline gap-x-2 gap-y-1" title={text}>
+      <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1" title={text}>
         {cells.map((cell, index) => (
           <span key={`${index}-${cell}`} className="inline-flex items-baseline gap-2">
             {index > 0 && (
