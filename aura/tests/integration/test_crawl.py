@@ -459,14 +459,22 @@ class TestFailureKeepsTheLastGoodVersion:
         The assertion that matters is the one after the rollback. The test
         above passes either way, because it reads back through the same
         uncommitted session.
-        """
-        from app.services.ingestion.web.fetcher import FetchFailedError
 
+        A 403 no longer *raises*, and that is deliberate. Retrying a refusal
+        is the first step of the evasion this crawler does not do, so
+        `classify_status` marks 401/403 non-retryable and the crawl returns a
+        FAILED result instead of re-raising into the job's retry policy. The
+        commit-before-returning is unchanged, so the evidence this test exists
+        to protect still outlives the rollback — which is what is asserted
+        below. Transient failures keep the old behaviour; see the 503 test
+        immediately above, which still expects an exception.
+        """
         source = await _source(db_session, "crawl_403_evidence")
         respx.get(URL).mock(return_value=httpx.Response(403))
 
-        with pytest.raises(FetchFailedError):
-            await service.crawl(source.id, source.owner_id)
+        result = await service.crawl(source.id, source.owner_id)
+        assert result.status is CrawlStatus.FAILED
+        assert result.http_status == 403
 
         # Exactly what the runner does next.
         await db_session.rollback()

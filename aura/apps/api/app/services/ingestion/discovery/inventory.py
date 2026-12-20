@@ -23,12 +23,19 @@ from app.db.models import UrlContentKind, UrlInclusion
 from app.repositories.inventory import DiscoveredUrlRepository
 from app.services.ingestion.discovery.classify import classify_url
 from app.services.ingestion.discovery.links import DiscoveredLink
+from app.services.ingestion.discovery.search import SearchHit
 from app.services.ingestion.discovery.sitemap import SitemapEntry, read_local, walk_sitemaps
 from app.services.ingestion.web.urls import InvalidURLError, canonicalize_url
 
 logger = get_logger(__name__)
 
-__all__ = ["DiscoveryReport", "sync_links", "sync_sitemap_entries", "sync_sitemaps_from_disk"]
+__all__ = [
+    "DiscoveryReport",
+    "sync_links",
+    "sync_search_hits",
+    "sync_sitemap_entries",
+    "sync_sitemaps_from_disk",
+]
 
 
 @dataclass(slots=True)
@@ -52,6 +59,26 @@ class DiscoveryReport:
     exclusion_counts: dict[str, int] = field(default_factory=dict)
     category_counts: dict[str, int] = field(default_factory=dict)
 
+    def merge(self, other: DiscoveryReport) -> DiscoveryReport:
+        """Fold another pass's counts into this one.
+
+        Discovery runs once per source — sitemap, then search — and an operator
+        wants one set of totals for the run, not one per source. Counts add;
+        the two breakdown dictionaries add key by key.
+        """
+        self.seen += other.seen
+        self.created += other.created
+        self.updated += other.updated
+        self.included += other.included
+        self.excluded += other.excluded
+        self.pdfs += other.pdfs
+        self.invalid += other.invalid
+        for name, count in other.exclusion_counts.items():
+            self.exclusion_counts[name] = self.exclusion_counts.get(name, 0) + count
+        for name, count in other.category_counts.items():
+            self.category_counts[name] = self.category_counts.get(name, 0) + count
+        return self
+
     def _note_exclusion(self, name: str) -> None:
         self.exclusion_counts[name] = self.exclusion_counts.get(name, 0) + 1
 
@@ -67,6 +94,7 @@ async def _record(
     url: str,
     discovery_method: str,
     discovered_from_url: str | None = None,
+    discovery_depth: int = 0,
     is_pdf: bool | None = None,
 ) -> None:
     """Classify one URL and write it to the inventory."""
@@ -91,6 +119,7 @@ async def _record(
         original_url=url,
         discovery_method=discovery_method,
         discovered_from_url=discovered_from_url,
+        discovery_depth=discovery_depth,
         page_category=verdict.category,
         content_kind=kind,
         inclusion=UrlInclusion.INCLUDED if verdict.included else UrlInclusion.EXCLUDED,
@@ -151,11 +180,38 @@ async def sync_sitemaps_from_disk(
     return await sync_sitemap_entries(repository, entries, owner_id=owner_id)
 
 
+async def sync_search_hits(
+    repository: DiscoveredUrlRepository,
+    hits: Iterable[SearchHit],
+    *,
+    owner_id: uuid.UUID,
+) -> DiscoveryReport:
+    """Write URLs returned by a licensed search API into the inventory.
+
+    These rows are candidates like any other: they carry `discovery_method`
+    `"search"` so an operator can see exactly which URLs only a search engine
+    knew about, and they are classified, allowlisted and approved through the
+    same path as a sitemap entry. A search hit is never evidence, and the hit's
+    snippet is not stored at all — see `discovery/search.py`.
+    """
+    report = DiscoveryReport()
+    for hit in hits:
+        await _record(
+            repository,
+            report,
+            owner_id=owner_id,
+            url=hit.url,
+            discovery_method="search",
+        )
+    return report
+
+
 async def sync_links(
     repository: DiscoveredUrlRepository,
     links: Iterable[DiscoveredLink],
     *,
     owner_id: uuid.UUID,
+    depth: int = 1,
 ) -> DiscoveryReport:
     """Write links found on a crawled page into the inventory.
 
@@ -172,6 +228,7 @@ async def sync_links(
             url=link.url,
             discovery_method="page-link",
             discovered_from_url=link.found_on,
+            discovery_depth=depth,
             is_pdf=link.is_pdf,
         )
     return report

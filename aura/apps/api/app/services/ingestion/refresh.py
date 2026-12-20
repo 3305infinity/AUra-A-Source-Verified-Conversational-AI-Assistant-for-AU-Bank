@@ -62,11 +62,30 @@ from app.repositories.inventory import (
 )
 from app.services.ingestion.changes import categorise_change
 from app.services.ingestion.crawl import CrawlError, CrawlResult, CrawlService
-from app.services.ingestion.discovery.inventory import sync_sitemaps_from_disk
+from app.services.ingestion.discovery.inventory import (
+    DiscoveryReport,
+    sync_search_hits,
+    sync_sitemaps_from_disk,
+)
+from app.services.ingestion.discovery.search import build_search_provider
+from app.services.ingestion.web.urls import InvalidURLError, canonicalize_url
 
 logger = get_logger(__name__)
 
 __all__ = ["ConcurrentRefreshError", "RefreshReport", "RefreshService"]
+
+
+def _host_of(url: str) -> str | None:
+    """The host of a configured sitemap root, or None if it is unusable.
+
+    Used to decide which domains search discovery should ask about, so that the
+    search source is pointed at exactly the sites the operator already
+    configured rather than at anything a caller supplies.
+    """
+    try:
+        return canonicalize_url(url).host
+    except InvalidURLError:
+        return None
 
 
 #: How many inventory rows one run will attempt. Bounded so a refresh is a
@@ -177,25 +196,42 @@ class RefreshService:
     # ------------------------------------------------------------------ #
 
     async def _discover(self, *, owner_id: uuid.UUID, report: RefreshReport) -> None:
-        """Refresh the URL inventory from the captured sitemaps.
+        """Refresh the URL inventory from every configured discovery source.
+
+        Sitemaps first, then — only if an operator has configured a licensed
+        search API — URLs that are publicly indexed but absent from the
+        sitemap. Each source is independent: a failure or an empty result in
+        one must not stop the others, because the whole point of having several
+        is that no single one sees the entire site.
 
         Skipped silently when no sitemap directory is configured — a deployment
         without captured sitemaps should still be able to re-crawl the sources
         it already knows about.
         """
         directory = Path(self._settings.crawl_sitemap_dir)
-        if not directory.is_dir():
-            logger.info("refresh_discovery_skipped", reason="no sitemap directory")
-            return
-
         roots = list(self._settings.crawl_sitemap_roots)
-        if not roots:
-            return
+        discovery = DiscoveryReport()
+        ran_any = False
 
-        discovery = await sync_sitemaps_from_disk(
-            self._inventory, owner_id=owner_id, directory=directory, roots=roots
-        )
-        await self._session.commit()
+        if directory.is_dir() and roots:
+            discovery.merge(
+                await sync_sitemaps_from_disk(
+                    self._inventory, owner_id=owner_id, directory=directory, roots=roots
+                )
+            )
+            await self._session.commit()
+            ran_any = True
+        else:
+            logger.info("refresh_discovery_skipped", reason="no sitemap directory")
+
+        search = await self._discover_via_search(owner_id=owner_id)
+        if search is not None:
+            discovery.merge(search)
+            await self._session.commit()
+            ran_any = True
+
+        if not ran_any:
+            return
 
         # Join the inventory to the approvals an administrator has already
         # made. Without this a run finds hundreds of included URLs and zero
@@ -214,6 +250,55 @@ class RefreshService:
             excluded=discovery.excluded,
             linked_to_approved_source=linked,
         )
+
+    async def _discover_via_search(self, *, owner_id: uuid.UUID) -> DiscoveryReport | None:
+        """URLs a licensed search API knows about that the sitemap does not.
+
+        Returns None when search discovery is off, which is the default and is
+        not an error. Any failure inside the provider is already swallowed
+        there into an empty list; the broad guard here is the second half of
+        the same promise — a refresh that discovered and crawled successfully
+        must not be failed by an optional extra source.
+        """
+        provider = build_search_provider(self._settings)
+        if not provider.available:
+            return None
+
+        domains = sorted(
+            {
+                host
+                for host in (_host_of(root) for root in self._settings.crawl_sitemap_roots)
+                if host
+            }
+        )
+        if not domains:
+            return None
+
+        merged = DiscoveryReport()
+        for domain in domains:
+            try:
+                hits = await provider.search_site(
+                    domain, limit=self._settings.crawl_search_max_results
+                )
+            except Exception as exc:  # optional source: never fatal to a refresh
+                logger.warning(
+                    "refresh_search_discovery_failed",
+                    provider=provider.name,
+                    error=type(exc).__name__,
+                )
+                continue
+            if not hits:
+                continue
+            merged.merge(await sync_search_hits(self._inventory, hits, owner_id=owner_id))
+
+        logger.info(
+            "refresh_search_discovery_complete",
+            provider=provider.name,
+            domains=len(domains),
+            seen=merged.seen,
+            created=merged.created,
+        )
+        return merged
 
     async def _crawl_batch(
         self,

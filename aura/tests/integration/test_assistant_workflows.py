@@ -344,6 +344,35 @@ class TestEligibilityWorkflow:
         for forbidden in ("you are approved", "you qualify", "you are eligible", "guaranteed"):
             assert forbidden not in lowered
 
+    async def test_an_abstention_does_not_caveat_criteria_it_never_gave(  # type: ignore[no-untyped-def]
+        self, db_session, assistant_settings
+    ) -> None:
+        """Reported from the running app, and it reads as a non-sequitur.
+
+        Asked "What documents are required to open a savings account?" — which
+        the real corpus does not cover, so the workflow correctly abstains —
+        the reply was "not enough evidence" followed by a warning not to
+        mistake published criteria for a lending decision. No criteria had been
+        shown, and the question was not about lending.
+
+        The caveat is attached only when claims were actually produced. Noise
+        in this slot is not harmless: it is where genuine limitations appear,
+        and a reader who learns it contains boilerplate stops reading it.
+        """
+        corpus = await load_synthetic_corpus(
+            db_session, assistant_settings, subject=OWNER, documents=ELIGIBILITY_DOCUMENTS
+        )
+        service = AssistantService(db_session, assistant_settings)
+
+        result = await run(
+            service,
+            "What documents are required to open a quantum teleportation account?",
+            corpus.owner.id,
+        )
+
+        assert result.status is not AssistantStatus.COMPLETED
+        assert not any("not a lending or approval decision" in note for note in result.notes)
+
 
 class TestOfficialLinkWorkflow:
     async def test_urls_come_only_from_cited_documents(  # type: ignore[no-untyped-def]

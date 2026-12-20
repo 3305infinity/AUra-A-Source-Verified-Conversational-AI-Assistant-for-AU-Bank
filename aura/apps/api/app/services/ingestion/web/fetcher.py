@@ -33,6 +33,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Protocol
 
 import httpx
@@ -76,12 +77,172 @@ class FetchRefusedError(Exception):
 
 
 class FetchFailedError(Exception):
-    """The fetch was attempted and failed. Retryable."""
+    """The fetch was attempted and failed.
 
-    def __init__(self, reason: str, *, status_code: int | None = None) -> None:
+    `retryable` exists because "the server is busy" and "the server has told us
+    we may not have this" are not the same event, and treating them alike is
+    how a crawler turns a 403 into a hammering loop. See `classify_status`.
+
+    `retry_after` carries the server's own `Retry-After` when it sent one. We
+    honour it rather than substituting our own backoff: a 429 is the site
+    telling us its terms, and the only correct response is to obey.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool = True,
+        retry_after: float | None = None,
+        code: str = "failed",
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.status_code = status_code
+        self.retryable = retryable
+        self.retry_after = retry_after
+        self.code = code
+
+
+class FetchBlockedError(FetchFailedError):
+    """The server refused us: 401, 403, or a bot-control challenge.
+
+    Deliberately **not retryable**. AU Bank's edge returns 403 to this client
+    while returning 200 to a browser, which is a bot control. Retrying it,
+    rotating a user agent or matching another client's TLS fingerprint would
+    all be ways of defeating that control, and all are out of bounds. The only
+    thing this error is for is being *recorded* — so the coverage gap it
+    creates is visible rather than disguised as a transient failure.
+    """
+
+    def __init__(self, reason: str, *, status_code: int, code: str = "access_denied") -> None:
+        super().__init__(reason, status_code=status_code, retryable=False, code=code)
+
+
+class FetchGoneError(FetchFailedError):
+    """404 or 410. The page is not there, and asking again will not change it."""
+
+    def __init__(self, reason: str, *, status_code: int) -> None:
+        super().__init__(reason, status_code=status_code, retryable=False, code="gone")
+
+
+class FetchNotModifiedError(Exception):
+    """The server answered 304: what we already hold is current.
+
+    This is a **success**, not a failure, and it is an exception only so that it
+    cannot be mistaken for content. A 304 carries no body; if it were returned
+    as an ordinary `FetchResult` the caller would see zero bytes and could
+    reasonably conclude the page had been emptied, re-extract nothing from it
+    and retire every chunk the document owns. Raising makes the unchanged case
+    impossible to handle by accident.
+    """
+
+    def __init__(self, url: str, *, validators: ConditionalValidators) -> None:
+        super().__init__(f"Not modified: {url}")
+        self.url = url
+        self.validators = validators
+
+
+@dataclass(frozen=True, slots=True)
+class ConditionalValidators:
+    """What a previous fetch learned, replayed to ask "has this changed?".
+
+    Both fields are advisory and either may be absent. They are sent as
+    `If-None-Match` and `If-Modified-Since`; a server that honours neither
+    simply answers 200 and we fall back to hashing the body, exactly as before.
+    """
+
+    etag: str | None = None
+    last_modified: str | None = None
+
+    def __bool__(self) -> bool:
+        return bool(self.etag or self.last_modified)
+
+    def as_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        if self.etag:
+            headers["If-None-Match"] = self.etag
+        if self.last_modified:
+            headers["If-Modified-Since"] = self.last_modified
+        return headers
+
+    @classmethod
+    def from_headers(cls, headers: dict[str, str] | None) -> ConditionalValidators:
+        source = headers or {}
+        lowered = {key.lower(): value for key, value in source.items()}
+        return cls(etag=lowered.get("etag"), last_modified=lowered.get("last-modified"))
+
+
+def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
+    """Seconds to wait, from a `Retry-After` header.
+
+    The header has two legal forms — delta-seconds and an HTTP-date — and real
+    servers send both. A date in the past yields 0.0, not a negative wait.
+    Anything unparseable yields None so the caller uses its own backoff rather
+    than treating a malformed header as "retry immediately".
+    """
+    if value is None:
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        return float(text)
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    reference = now or datetime.now(UTC)
+    return max(0.0, (when - reference).total_seconds())
+
+
+def classify_status(status_code: int, *, retry_after: str | None = None) -> FetchFailedError:
+    """Turn an error status into the specific error it actually is.
+
+    Before this existed, every status >= 400 became one generic retryable
+    failure, so `refresh.py` could note that "403 and connection reset are the
+    same shape of failure". They are not. A connection reset is worth retrying;
+    a 403 is the site declining, and retrying it is the beginning of evasion.
+    """
+    if status_code in (401, 403):
+        return FetchBlockedError(
+            f"Server refused the request with HTTP {status_code}. "
+            "Recorded as an access limitation; not retried.",
+            status_code=status_code,
+        )
+    if status_code in (404, 410):
+        return FetchGoneError(
+            f"Server returned HTTP {status_code}; the document is not available.",
+            status_code=status_code,
+        )
+    if status_code == 429:
+        wait = parse_retry_after(retry_after)
+        return FetchFailedError(
+            "Server returned HTTP 429; rate limited."
+            + (f" Retry-After: {wait:.0f}s." if wait is not None else ""),
+            status_code=429,
+            retryable=True,
+            retry_after=wait,
+            code="rate_limited",
+        )
+    if status_code >= 500:
+        return FetchFailedError(
+            f"Server returned HTTP {status_code}.",
+            status_code=status_code,
+            retryable=True,
+            code="server_error",
+        )
+    return FetchFailedError(
+        f"Server returned HTTP {status_code}.",
+        status_code=status_code,
+        retryable=False,
+        code="client_error",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,12 +439,23 @@ class WebFetcher:
     # Fetch
     # ------------------------------------------------------------------ #
 
-    async def fetch(self, url: str, *, client: httpx.AsyncClient | None = None) -> FetchResult:
-        """Fetch one approved URL under full policy."""
+    async def fetch(
+        self,
+        url: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        validators: ConditionalValidators | None = None,
+    ) -> FetchResult:
+        """Fetch one approved URL under full policy.
+
+        Pass `validators` from the last successful fetch to make this a
+        conditional request. If the server answers 304 this raises
+        `FetchNotModifiedError` and no body is transferred.
+        """
         owns_client = client is None
         http = client or self._build_client()
         try:
-            return await self._fetch_with(http, url)
+            return await self._fetch_with(http, url, validators=validators)
         finally:
             if owns_client:
                 await http.aclose()
@@ -305,7 +477,13 @@ class WebFetcher:
             cookies=None,
         )
 
-    async def _fetch_with(self, client: httpx.AsyncClient, url: str) -> FetchResult:
+    async def _fetch_with(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        validators: ConditionalValidators | None = None,
+    ) -> FetchResult:
         current = self.check_policy(url)
         original = current
         redirects: list[str] = []
@@ -319,7 +497,18 @@ class WebFetcher:
                     raise FetchRefusedError(verdict.reason, code="robots_disallowed")
 
             await self._rate_limiter.acquire(domain)
-            response = await self._request(client, current)
+            # Validators describe the body we hold for `original`. After a
+            # redirect we are asking a different URL about a different body, so
+            # they are sent on the first hop only.
+            response = await self._request(
+                client, current, validators=validators if not redirects else None
+            )
+
+            if response.status_code == 304:
+                await response.aclose()
+                raise FetchNotModifiedError(
+                    original, validators=validators or ConditionalValidators()
+                )
 
             if response.is_redirect:
                 location = response.headers.get("location")
@@ -347,9 +536,16 @@ class WebFetcher:
 
         raise FetchRefusedError("Redirect limit exceeded.", code="too_many_redirects")
 
-    async def _request(self, client: httpx.AsyncClient, url: str) -> httpx.Response:
+    async def _request(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        validators: ConditionalValidators | None = None,
+    ) -> httpx.Response:
         try:
-            request = client.build_request("GET", url)
+            headers = validators.as_headers() if validators else None
+            request = client.build_request("GET", url, headers=headers)
             response = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             raise FetchFailedError(f"Request timed out: {type(exc).__name__}") from exc
@@ -437,9 +633,12 @@ class WebFetcher:
     ) -> FetchResult:
         try:
             if response.status_code >= 400:
-                raise FetchFailedError(
-                    f"Server returned HTTP {response.status_code}.",
-                    status_code=response.status_code,
+                # Not one generic failure: a 403 must be recorded and left
+                # alone, a 404 must not be retried, and a 429 must be obeyed
+                # on the server's terms rather than ours.
+                raise classify_status(
+                    response.status_code,
+                    retry_after=response.headers.get("retry-after"),
                 )
 
             content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()

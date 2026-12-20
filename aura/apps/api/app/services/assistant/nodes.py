@@ -70,8 +70,18 @@ __all__ = [
 _HANDOFF_MESSAGE_KEY = MessageKey.ACCOUNT_SPECIFIC
 _REFUSAL_MESSAGE_KEY = MessageKey.OUT_OF_DOMAIN
 
-#: Said on every eligibility answer. Published criteria are not a decision, and
-#: a reader who confuses the two may believe they have been approved.
+#: Said on an eligibility answer that actually stated criteria. Published
+#: criteria are not a decision, and a reader who confuses the two may believe
+#: they have been approved.
+#:
+#: Attached only when criteria were given — see `eligibility_node`. It used to
+#: be attached unconditionally, so a question this workflow *abstained* on
+#: ("What documents are required to open a savings account?", which the corpus
+#: does not cover) answered "not enough evidence" and then warned the reader
+#: not to mistake criteria for a lending decision. No criteria had been shown
+#: and the question was not about lending. A caveat about something that was
+#: never said is noise, and noise in this slot teaches people to skip the slot
+#: where the real limitations appear.
 _ELIGIBILITY_CAVEAT = (
     "These are published criteria, not a lending or approval decision. Meeting "
     "them does not mean an application will be approved, and only AU Bank can "
@@ -274,10 +284,15 @@ async def eligibility_node(state: AssistantState) -> dict[str, Any]:
     if state.get("status") is AssistantStatus.FAILED:
         return {}
     answer = state.get("answer")
+    # The caveat guards against reading published criteria as an approval. If
+    # no criteria were produced there is nothing to misread, so attaching it
+    # would be a warning about an answer that was never given.
+    stated_criteria = answer is not None and bool(answer.claims)
+    notes = _base_notes(answer)
     return {
         "status": _status_for(answer),
         "message": answer.text if answer else "",
-        "notes": (*_base_notes(answer), _ELIGIBILITY_CAVEAT),
+        "notes": (*notes, _ELIGIBILITY_CAVEAT) if stated_criteria else notes,
     }
 
 

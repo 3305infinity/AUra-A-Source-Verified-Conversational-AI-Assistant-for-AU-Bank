@@ -295,6 +295,7 @@ class DiscoveredUrlRepository:
         original_url: str,
         discovery_method: str,
         discovered_from_url: str | None = None,
+        discovery_depth: int = 0,
         page_category: str | None = None,
         content_kind: UrlContentKind = UrlContentKind.UNKNOWN,
         inclusion: UrlInclusion = UrlInclusion.PENDING,
@@ -324,6 +325,10 @@ class DiscoveredUrlRepository:
             # UNKNOWN never overwrites something already established.
             if content_kind is not UrlContentKind.UNKNOWN:
                 existing.content_kind = content_kind
+            # Keep the shortest known route to a page. Re-finding it deeper in
+            # the tree does not make it further away.
+            if discovery_depth < existing.discovery_depth:
+                existing.discovery_depth = discovery_depth
             await self._session.flush()
             return existing, False
 
@@ -333,6 +338,7 @@ class DiscoveredUrlRepository:
             canonical_url=canonical_url,
             discovery_method=discovery_method,
             discovered_from_url=discovered_from_url,
+            discovery_depth=discovery_depth,
             first_discovered_at=now,
             last_discovered_at=now,
             page_category=page_category,

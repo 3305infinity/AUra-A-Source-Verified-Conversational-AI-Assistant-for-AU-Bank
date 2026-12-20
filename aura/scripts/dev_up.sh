@@ -258,6 +258,21 @@ start_bg worker - "$LOG_DIR/worker.log" \
   --loglevel=info -Q aura-ingestion --pool="$CELERY_POOL"
 info "pool=$CELERY_POOL"
 
+# Beat is what makes the 24-hour refresh guarantee real. Without it the
+# schedule exists in Python and never fires, so a reviewer running locally
+# would see a scheduler that is defined but has never ticked. The production
+# compose file has always run this as its own service; dev did not, which
+# meant the one environment a reviewer actually starts was the one where the
+# guarantee could not be demonstrated.
+#
+# `--schedule` keeps beat's state file under var/ with the other run state, so
+# `dev_down.sh` and a wiped var/ leave no stale schedule behind.
+say "Starting the refresh scheduler (celery beat)"
+start_bg beat - "$LOG_DIR/beat.log" \
+  "$VENV_BIN/celery" -A app.worker.celery_app beat \
+  --loglevel=info --schedule "$RUN_DIR/celerybeat-schedule"
+info "refresh interval=${AURA_CRAWL_DEFAULT_FREQUENCY_HOURS:-24}h"
+
 say "Starting the frontend"
 start_bg web "$WEB_PORT" "$LOG_DIR/web.log" npm --prefix apps/web run dev
 
@@ -293,7 +308,7 @@ $(printf '\033[1mAUra is running.\033[0m')
 
   Answer provider   extractive (local; no cloud account or API key in use)
   Corpus mode       ${AURA_CORPUS_MODE:-development (default outside production)}
-  Logs              $LOG_DIR/{api,worker,web}.log
+  Logs              $LOG_DIR/{api,worker,beat,web}.log
   Stop everything   ./scripts/dev_down.sh
 
 Note: Vite may bind IPv6 only. If http://localhost:$WEB_PORT does not load,

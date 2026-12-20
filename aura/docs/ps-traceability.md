@@ -64,12 +64,20 @@ nothing in this repository claims otherwise.
 | Allowlisting | High | `ingestion/web/allowlist.py` | `tests/security/test_ssrf.py` | — | VERIFIED |
 | Duplicate detection | High | `discovery/inventory.py`, content hashing in `ingestion/pipeline.py` | `tests/integration/test_pipeline_and_vectors.py` | — | VERIFIED |
 | Redirect handling | Medium | `ingestion/web/fetcher.py` | `tests/unit/test_web_fetcher.py`, `tests/security/test_ssrf.py` | — | VERIFIED |
+| Conditional requests (ETag / Last-Modified) | High | `fetcher.py::ConditionalValidators`; `crawl.py::_stored_validators` | `tests/integration/test_conditional_crawl.py`, `tests/unit/test_conditional_fetch.py` | Unverified against AU Bank: the 403 arrives before any ETag can | VERIFIED |
+| 304 Not Modified leaves the corpus untouched | High | `FetchNotModifiedError`; raised, never returned as empty content | `test_conditional_crawl.py::TestA304DestroysNothing` | — | VERIFIED |
+| Per-status failure classification (403 / 404 / 429 / 5xx) | High | `fetcher.py::classify_status`, `FetchBlockedError`, `FetchGoneError` | `tests/unit/test_conditional_fetch.py` (29 cases) | — | VERIFIED |
+| `Retry-After` honoured on 429 | Medium | `fetcher.py::parse_retry_after` — delta-seconds and HTTP-date | `tests/unit/test_conditional_fetch.py` | — | VERIFIED |
+| Recursive same-domain link discovery | High | `discovery/links.py::extract_links`, wired in `crawl.py::_harvest_links` | `test_conditional_crawl.py::TestLinksAndPdfsEnterTheInventory` | — | VERIFIED |
+| PDF link discovery reaches the inventory | High | same | `test_conditional_crawl.py` — asserts the row, its `PDF` kind and unpromoted `source_id` | Not exercised against AU Bank's own PDFs; needs a successful HTML fetch | VERIFIED |
+| Maximum crawl depth | Medium | `crawl_max_link_depth`; `discovered_urls.discovery_depth`; migration `0009_discovery_depth` | `test_conditional_crawl.py::TestTheDepthBound`, `TestTheShortestRouteWins` | — | VERIFIED |
+| Search-API URL discovery | Medium | `discovery/search.py`; `GoogleCustomSearchProvider`, `NullSearchProvider`, `build_search_provider`; wired into `refresh.py::_discover_via_search` | `tests/unit/test_search_discovery.py` (27 cases, mocked) | **Never run against the live API — no key configured.** Result-page scraping refused on ToS grounds | NOT TESTED |
 | Exclusion rules | High | `discovery/classify.py`, `web/robots.py` | `tests/unit/test_web_robots.py`, `tests/unit/test_url_discovery.py` | — | VERIFIED |
 | Source approval | High | `POST /admin/sources/{id}/approval`; `ApprovalStatus` on `Source` | `tests/security/test_admin_crawl_security.py`, `tests/integration/test_corpus_isolation.py` | — | VERIFIED |
 | Content extraction | High | `ingestion/extractors/`, `web/html.py` | `tests/unit/test_extractors.py`, `test_html_document_extractor.py`, `test_pdf_structure.py` | — | VERIFIED |
 | Document versioning | High | `ingestion/versioning.py`; `SourceVersion` | `tests/integration/test_versioning.py` | — | VERIFIED |
 | Change detection | High | `ingestion/changes.py` | `tests/unit/test_change_detection.py` | — | VERIFIED |
-| Scheduled 24-hour refresh | High | `jobs/scheduler.py::beat_schedule`, `enqueue_due_sources` | `tests/integration/test_refresh_runs.py`, `test_celery_dispatch.py` | Scheduler ticks are exercised in tests, not over a real 24-hour window | VERIFIED |
+| Scheduled 24-hour refresh | High | `jobs/scheduler.py::beat_schedule`, `enqueue_due_sources`; beat started by `scripts/dev_up.sh` and by `deploy/docker-compose.prod.yml` | `tests/unit/test_refresh_schedule.py` (interval ≤ 24 h, tick ≪ interval, reaper registered, every entry routable), `tests/integration/test_refresh_runs.py`, `test_celery_dispatch.py` | Scheduler ticks are exercised in tests, not over a real 24-hour window | VERIFIED |
 | Manual admin refresh | High | `POST /admin/crawl/refresh`, `POST /admin/crawl/retry` | `tests/security/test_admin_crawl_security.py`, `tests/api/test_source_management.py` | — | VERIFIED |
 | Failed crawl reporting | High | `GET /admin/crawl/runs`, `/runs/{id}`; `failure_breakdown` | `tests/integration/test_refresh_runs.py` | — | VERIFIED |
 | Last successful refresh reporting | Medium | `GET /admin/crawl/overview`; `GET /corpus/status.last_indexed_at` | `tests/api/test_ingestion_status.py` | — | VERIFIED |

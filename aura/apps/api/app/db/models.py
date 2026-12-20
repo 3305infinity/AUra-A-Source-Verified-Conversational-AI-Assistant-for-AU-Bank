@@ -871,6 +871,8 @@ class DiscoveredUrl(Base, TimestampMixin):
             "priority >= 0 AND priority <= 100", name="ck_discovered_urls_priority_range"
         ),
         CheckConstraint("failure_count >= 0", name="ck_discovered_urls_failure_count"),
+        CheckConstraint("discovery_depth >= 0", name="ck_discovered_urls_depth_non_negative"),
+        Index("ix_discovered_urls_depth", "owner_id", "discovery_depth"),
         Index("ix_discovered_urls_owner_id", "owner_id"),
         Index("ix_discovered_urls_owner_inclusion", "owner_id", "inclusion"),
         Index("ix_discovered_urls_category", "owner_id", "page_category"),
@@ -905,6 +907,13 @@ class DiscoveredUrl(Base, TimestampMixin):
     #: The page this URL was found on, for link- and PDF-discovered URLs. Null
     #: for sitemap entries, which have no referrer.
     discovered_from_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    #: Link-hops from a seed. 0 for sitemap and search hits, which are seeds by
+    #: definition; n+1 for a URL found on a page at depth n. The per-run URL cap
+    #: bounds how *much* a crawl does, but only this bounds how *far* it wanders
+    #: from the pages it was pointed at.
+    discovery_depth: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     first_discovered_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

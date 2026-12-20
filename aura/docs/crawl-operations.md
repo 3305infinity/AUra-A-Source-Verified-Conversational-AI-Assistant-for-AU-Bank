@@ -438,6 +438,87 @@ as `succeeded`.
 
 ---
 
+## 8b. Asking before downloading
+
+A daily refresh of a corpus that mostly does not change should not transfer
+the corpus every night. Every crawl of a source we already hold replays that
+version's validators:
+
+```
+If-None-Match:     <etag from the ACTIVE version>
+If-Modified-Since: <last-modified from the ACTIVE version>
+```
+
+A `304 Not Modified` is then a **success that costs no body**. It is handled
+as `FetchNotModifiedError` rather than as an ordinary result, deliberately: a
+304 carries zero bytes, and if it were returned as a normal `FetchResult` the
+caller would see an empty page, conclude the document had been emptied, and
+retire every chunk it owns. Raising makes that mistake impossible to make by
+accident. The crawl records `SUCCESS_UNCHANGED`, advances the freshness clock,
+and touches nothing else.
+
+Only the **ACTIVE** version's validators are sent. A superseded version
+describes a body we are no longer serving, and a 304 against it would confirm
+the wrong content.
+
+### Not every failure is the same failure
+
+Before this, anything `>= 400` became one generic retryable error — which is
+why an earlier version of this document could say that "403 and connection
+reset are the same shape of failure". They are not.
+
+| Status | Class | Retried? | Why |
+|---|---|---|---|
+| 401, 403 | `FetchBlockedError` | **No** | The site is declining. Retrying is the first step of evasion. Recorded so the coverage gap stays visible. |
+| 404, 410 | `FetchGoneError` | **No** | Asking again will not make the page exist. |
+| 429 | `FetchFailedError` | Yes | Honours the server's own `Retry-After`, in either legal form (delta-seconds or HTTP-date). |
+| 5xx | `FetchFailedError` | Yes | Genuinely transient. |
+| other 4xx | `FetchFailedError` | No | A malformed request does not fix itself. |
+
+A non-retryable failure is committed and returned, so the `crawl_runs` row
+survives the job runner's rollback and an operator can still see *why* a
+source stopped updating. Transient failures still raise into the retry policy.
+
+---
+
+## 8c. Discovery through a licensed search API
+
+The problem statement lists "publicly indexed official AU Bank URLs" as a
+discovery source. There are two ways to get those and only one is acceptable
+here.
+
+**Scraping search result pages is not implemented and will not be.** Google,
+Bing and DuckDuckGo all forbid it and all three enforce it with bot controls.
+Defeating those would be the same act this crawler refuses to commit against
+AU Bank's own edge, merely aimed at a different company. A crawler that
+respects one site's access controls and evades another's is not principled.
+
+So discovery goes through a licensed Search API — operator's key, provider
+knows who is calling, quota is the one they sold. `GoogleCustomSearchProvider`
+implements that; `NullSearchProvider` is the default and returns nothing.
+
+Two rules it obeys:
+
+* **URLs only.** `SearchHit` has no snippet field. A snippet is a search
+  engine's paraphrase of a page, and storing one as bank content would put
+  words in AU Bank's mouth that AU Bank never published.
+* **Discovery is not authority.** A search hit lands in `discovered_urls` with
+  `discovery_method = 'search'` and `source_id = NULL`. It is a candidate,
+  subject to the same allowlist, robots and approval gates as a sitemap entry.
+
+Search is **additive**: a provider outage, quota error or bad payload yields an
+empty list and is logged, never raised, so a refresh whose sitemap and link
+discovery both worked cannot be failed by an optional extra source.
+
+**Known limitation.** `registrable_domain` strips `www.` and nothing else — it
+is deliberately not a public-suffix implementation. A hit on a different
+subdomain (`corporate.au.bank.in`) therefore does not match a search of
+`www.au.bank.in` and is dropped. That is the safe direction: widening the
+comparison would also widen which links the crawler follows. Subdomains the
+bank wants crawled are added to the allowlist explicitly.
+
+---
+
 ## 9. Configuration
 
 | Variable | Default | Meaning |
@@ -451,8 +532,23 @@ as `succeeded`.
 | `AURA_CRAWL_SITEMAP_ROOTS` | `https://www.au.bank.in/sitemap-index.xml` | Comma-separated roots |
 | `AURA_CRAWL_DEFAULT_FREQUENCY_HOURS` | `24` | The refresh interval |
 | `AURA_CRAWL_REFRESH_MAX_URLS` | `250` | URLs one run will attempt |
+| `AURA_CRAWL_MAX_LINK_DEPTH` | `3` | Link-hops from a seed before harvesting stops |
 | `AURA_CRAWL_RUN_STALE_AFTER_MINUTES` | `60` | When a silent run is reaped |
 | `AURA_ADMIN_SUBJECTS` | *(empty)* | `issuer\|subject`, comma-separated |
+
+### Search-API discovery (off by default)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AURA_CRAWL_SEARCH_DISCOVERY_ENABLED` | `false` | Master switch |
+| `AURA_CRAWL_SEARCH_PROVIDER` | `google_cse` | Only `google_cse` is implemented |
+| `AURA_CRAWL_SEARCH_API_KEY` | *(empty)* | **Secret.** Never logged, never in git |
+| `AURA_CRAWL_SEARCH_ENGINE_ID` | *(empty)* | Programmable Search Engine id |
+| `AURA_CRAWL_SEARCH_MAX_RESULTS` | `50` | URLs taken from search per pass |
+
+All three of enabled, key and engine id must be set. Any missing one yields
+the null provider, which returns nothing without erroring — so a half-finished
+configuration fails safe rather than half-working.
 
 ---
 
@@ -466,9 +562,34 @@ alembic upgrade head
 python -m uvicorn app.main:app --app-dir apps/api --port 8000
 
 # Worker and beat — the refresh will not run without both
-celery -A app.services.ingestion.jobs.celery_app:celery_app worker -l info
-celery -A app.services.ingestion.jobs.celery_app:celery_app beat   -l info
+celery -A app.worker.celery_app worker -l info -Q aura-ingestion
+celery -A app.worker.celery_app beat   -l info
 ```
+
+Or simply `./scripts/dev_up.sh`, which starts Postgres, Redis, the API, the
+worker, **beat** and the frontend together and writes
+`var/log/{api,worker,beat,web}.log`. Beat was previously missing from that
+script, which meant the one environment a reviewer actually starts was the one
+where the 24-hour guarantee could not be observed.
+
+**Verifying the schedule is live**, without waiting a day:
+
+```bash
+# 1. Beat is registering the refresh check
+grep schedule_due_refresh var/log/beat.log
+
+# 2. What the API believes about the clock
+curl -s localhost:8000/api/v1/admin/crawl/overview \
+  | python -c "import json,sys; d=json.load(sys.stdin); \
+print(d['last_successful_refresh_at'], d['next_scheduled_refresh_at'], \
+d['refresh_interval_hours'])"
+
+# 3. Force one now, rather than waiting for the tick
+curl -s -X POST localhost:8000/api/v1/admin/crawl/refresh \
+  -H 'content-type: application/json' -d '{"discover": true}'
+```
+
+All three need the admin headers; see §7.
 
 To become an administrator, add your `issuer|subject` to `AURA_ADMIN_SUBJECTS`
 and restart. Then open `/admin/crawl`.
@@ -500,11 +621,18 @@ document for unchanged content.
 
 ## 12. Known limitations
 
-1. **No AU Bank content is held.** The 403 blocks everything. Sections 4 and
-   the access request are the path out.
-2. **PDF discovery is untested against real PDFs**, because it requires a
-   successful HTML crawl to find any. The link extractor and the PDF
-   extractor are both unit-tested; their *junction* is not exercised.
+1. **Almost no AU Bank content is held, and none of it was crawled.** The 403
+   blocks every fetch. Five documents (112 chunks) were collected by hand and
+   imported through the approval route; a live probe on 20 Dec 2026 was
+   refused on its first request and stopped there. Section 4 and the access
+   request are the path out.
+2. **PDF discovery is not exercised against real AU Bank PDFs.** The link
+   harvester now runs in the crawl path and its junction with the inventory
+   *is* covered end to end — `tests/integration/test_conditional_crawl.py`
+   crawls a synthetic page, finds a linked PDF and asserts the inventory row,
+   its `PDF` content kind and its unpromoted `source_id`. What remains
+   untested is the same path against the bank's own pages, which needs a
+   successful HTML fetch and therefore needs the 403 lifted.
 3. **Sitemaps are read from a captured copy**, dated 2026-12-16, because
    `sitemap.xml` is itself behind the 403. A refresh re-reads the file, not
    the site.
@@ -515,3 +643,11 @@ document for unchanged content.
    existing conflict detection, not by the crawler.
 6. **The in-process pacing fallback is per-worker.** If Redis is down and four
    workers crawl, the effective interval is 8s per worker, not fleet-wide.
+7. **Search-API discovery has never returned a real result**, because no API
+   key is configured. The provider, the factory, the inventory path and the
+   failure handling are all unit-tested against mocked responses; what is
+   unproven is the behaviour of the live Google quota and ranking. Supply
+   `AURA_CRAWL_SEARCH_API_KEY` and `AURA_CRAWL_SEARCH_ENGINE_ID` to enable it.
+8. **Conditional requests are unverified against AU Bank**, for the same
+   reason as everything else here: the 403 arrives before any `ETag` can. The
+   304 path is covered end to end against mocked responses.

@@ -332,6 +332,27 @@ class Settings(BaseSettings):
     # A refresh whose heartbeat is older than this is assumed to have lost its
     # worker and is reaped as INTERRUPTED — never as a success.
     crawl_run_stale_after_minutes: Annotated[int, Field(ge=1, le=1440)] = 60
+    # How many link-hops from a seed page recursive discovery may travel. The
+    # per-run URL cap bounds total work, but it does not bound *shape*: without
+    # a depth limit a single deep template can walk the crawler away from the
+    # product pages it was pointed at. 3 reaches section and product pages from
+    # the homepage without descending into paginated archives.
+    crawl_max_link_depth: Annotated[int, Field(ge=0, le=10)] = 3
+
+    # --- Search-API discovery (off by default) ---------------------------- #
+    # Discovery through a *licensed* search API. Scraping search result pages
+    # is not implemented and will not be: it violates the search engines' terms
+    # and would mean defeating their bot controls, which is the same act this
+    # crawler refuses to commit against AU Bank. See
+    # `services/ingestion/discovery/search.py`.
+    crawl_search_discovery_enabled: bool = False
+    crawl_search_provider: str = "google_cse"
+    #: Operator-supplied secret. Never logged. Empty disables search discovery.
+    crawl_search_api_key: str = ""
+    #: Programmable Search Engine id, scoped to the bank's domain.
+    crawl_search_engine_id: str = ""
+    #: Upper bound on URLs taken from search in one discovery pass.
+    crawl_search_max_results: Annotated[int, Field(ge=1, le=100)] = 50
     # Rendering is a separate, explicit capability. `disabled` is the default;
     # Playwright is a large install and a headless browser is extra attack
     # surface, so it is opt-in per deployment.

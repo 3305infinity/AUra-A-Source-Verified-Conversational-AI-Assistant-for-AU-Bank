@@ -45,15 +45,27 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.logging import get_logger
-from app.db.models import ApprovalStatus, CrawlStatus, Document, ProcessingStatus, Source
+from app.db.models import (
+    ApprovalStatus,
+    CrawlStatus,
+    DiscoveredUrl,
+    Document,
+    ProcessingStatus,
+    Source,
+)
 from app.repositories.documents import DocumentRepository
+from app.repositories.inventory import DiscoveredUrlRepository
 from app.repositories.source_versions import CrawlRunRepository
 from app.repositories.sources import SourceRepository
+from app.services.ingestion.discovery.inventory import sync_links
+from app.services.ingestion.discovery.links import extract_links
 from app.services.ingestion.normalization import content_fingerprint
 from app.services.ingestion.pipeline import build_pipeline
 from app.services.ingestion.versioning import ChangeDecision, VersioningService
 from app.services.ingestion.web.fetcher import (
+    ConditionalValidators,
     FetchFailedError,
+    FetchNotModifiedError,
     FetchRefusedError,
     FetchResult,
     WebFetcher,
@@ -279,8 +291,41 @@ class CrawlService:
         assert source.canonical_url is not None  # guaranteed by precheck_source
 
         # -- fetch -------------------------------------------------------
+        # Replay the validators from the version we already hold, so an
+        # unchanged page costs a 304 and no body rather than a full download
+        # plus extraction plus hashing. On a daily refresh of a corpus that
+        # mostly does not change, this is the difference between re-reading the
+        # site every night and asking it whether we need to.
+        validators = await self._stored_validators(source)
         try:
-            fetched = await self._fetcher.fetch(source.canonical_url)
+            fetched = await self._fetcher.fetch(source.canonical_url, validators=validators)
+        except FetchNotModifiedError:
+            # The server confirmed what we hold is current. This is a success
+            # and it must not touch the active version, the document or any
+            # chunk: there is nothing to replace them with.
+            active = await self._versioning.active_version(source)
+            await self._runs.finish(
+                run,
+                status=CrawlStatus.SUCCESS_UNCHANGED,
+                http_status=304,
+                content_hash=active.content_hash if active else None,
+                bytes_fetched=0,
+            )
+            await self._sources.mark_crawl_attempted(source, succeeded=True)
+            logger.info(
+                "crawl_not_modified",
+                version=active.version_number if active else None,
+            )
+            return CrawlResult(
+                source_id=source_id,
+                status=CrawlStatus.SUCCESS_UNCHANGED,
+                decision=ChangeDecision.UNCHANGED,
+                version_number=active.version_number if active else None,
+                content_hash=active.content_hash if active else None,
+                http_status=304,
+                bytes_fetched=0,
+                message="Server returned 304 Not Modified; the indexed version is current.",
+            )
         except FetchRefusedError as exc:
             # Policy said no. Retrying cannot change that, so this is a skip,
             # not a failure, and the job completes rather than burning retries.
@@ -293,7 +338,11 @@ class CrawlService:
             logger.info("crawl_skipped", code=exc.code)
             return CrawlResult(source_id=source_id, status=status, message=exc.reason)
         except FetchFailedError as exc:
-            # Transport-level. Record it, then re-raise so the job retries.
+            # Transport-level. Record it, then re-raise so the job retries —
+            # but only if retrying could plausibly help. A 403 or a 404 is a
+            # settled answer: burning the retry budget on it would hammer the
+            # site for nothing and, in the 403 case, edge towards the evasion
+            # we are not willing to do. Those are recorded and left alone.
             await self._runs.finish(
                 run,
                 status=CrawlStatus.FAILED,
@@ -301,6 +350,19 @@ class CrawlService:
                 error_message=exc.reason,
             )
             await self._sources.mark_crawl_attempted(source, succeeded=False)
+            if not exc.retryable:
+                await self._session.commit()
+                logger.info(
+                    "crawl_failed_permanently",
+                    code=exc.code,
+                    status=exc.status_code,
+                )
+                return CrawlResult(
+                    source_id=source_id,
+                    status=CrawlStatus.FAILED,
+                    http_status=exc.status_code,
+                    message=exc.reason,
+                )
             # Commit before re-raising. `JobRunner._run_handler` wraps the
             # handler in a transaction and rolls it back on any exception, so
             # without this the run row we just wrote is discarded along with
@@ -314,6 +376,14 @@ class CrawlService:
             # to be recovered from `processing_errors` instead.
             await self._session.commit()
             raise
+
+        # -- harvest links ------------------------------------------------
+        # Done before extraction, because it depends only on the fetched bytes
+        # and should still happen for a page whose text extraction later turns
+        # out to be empty. This is the only way PDFs enter the inventory at
+        # all: AU Bank's sitemap lists no PDF URLs, so a rate card is reachable
+        # only from the product page that links it.
+        await self._harvest_links(source, fetched)
 
         # -- extract and hash --------------------------------------------
         extraction = self._extract(fetched)
@@ -473,6 +543,79 @@ class CrawlService:
     # ------------------------------------------------------------------ #
     # Helpers
     # ------------------------------------------------------------------ #
+
+    async def _harvest_links(self, source: Source, fetched: FetchResult) -> None:
+        """Inventory the same-domain links and PDFs on a fetched HTML page.
+
+        Three things this deliberately does not do. It does not fetch anything
+        — the rows it writes are candidates, and the allowlist and the approval
+        workflow still decide what may be retrieved. It does not approve
+        anything. And it does not run past `crawl_max_link_depth`, so a deeply
+        linked template cannot walk the crawl away from the pages it was
+        pointed at.
+
+        Failures here are logged and swallowed: link harvesting is additive,
+        and a malformed page must not fail a crawl whose fetch and extraction
+        both succeeded.
+        """
+        if not fetched.is_html or not fetched.content:
+            return
+
+        inventory = await self._inventory_row(source)
+        depth = (inventory.discovery_depth if inventory is not None else 0) + 1
+        if depth > self._settings.crawl_max_link_depth:
+            logger.info("crawl_link_depth_reached", depth=depth)
+            return
+
+        try:
+            html = fetched.content.decode("utf-8", errors="replace")
+            links = extract_links(html, page_url=fetched.final_url)
+        except Exception as exc:  # additive step: never fatal to a crawl
+            logger.warning("crawl_link_harvest_failed", error=type(exc).__name__)
+            return
+
+        if not links:
+            return
+
+        report = await sync_links(
+            DiscoveredUrlRepository(self._session),
+            links,
+            owner_id=source.owner_id,
+            depth=depth,
+        )
+        logger.info(
+            "crawl_links_harvested",
+            depth=depth,
+            seen=report.seen,
+            created=report.created,
+            pdfs=report.pdfs,
+        )
+
+    async def _inventory_row(self, source: Source) -> DiscoveredUrl | None:
+        """The inventory row this source was promoted from, if there is one."""
+        if source.canonical_url is None:
+            return None
+        return await DiscoveredUrlRepository(self._session).find_by_canonical(
+            source.owner_id, source.canonical_url
+        )
+
+    async def _stored_validators(self, source: Source) -> ConditionalValidators | None:
+        """ETag / Last-Modified from the version currently serving, if any.
+
+        Returns None rather than an empty object when there is nothing to send,
+        so a first fetch is an ordinary unconditional GET. Only the ACTIVE
+        version is consulted: validators from a superseded version describe a
+        body we are no longer serving, and sending them could earn a 304 that
+        would wrongly confirm the wrong content.
+        """
+        active = await self._versioning.active_version(source)
+        if active is None:
+            return None
+        validators = ConditionalValidators(
+            etag=active.version_metadata.get("etag"),
+            last_modified=active.version_metadata.get("last-modified"),
+        )
+        return validators or None
 
     def _extract(self, fetched: FetchResult) -> ContentFingerprint | None:
         """Fingerprint fetched bytes. Shared with the supplied-file import."""

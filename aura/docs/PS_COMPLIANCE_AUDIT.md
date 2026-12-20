@@ -50,12 +50,17 @@ does correctly. It does it over 0.2% of the intended corpus.
 | PS bullet | Status | Evidence |
 |---|---|---|
 | Use the sitemap to discover authorised public URLs | **VERIFIED** | `discovery/sitemap.py`; **3,394 URLs discovered, 820 in scope, 195 approved** |
-| …crawl and index all authorised URLs | **BLOCKED** | `au.bank.in` returns 403 to the HTTP client while returning 200 to `curl` — a TLS-fingerprint bot control. **No page content was ever fetched.** 5 documents were collected by hand and imported through the approval route. |
+| …crawl and index all authorised URLs | **BLOCKED** | `au.bank.in` returns 403 to the HTTP client while returning 200 to `curl` — a TLS-fingerprint bot control. **No page content was ever fetched.** Re-probed live on 20 Dec 2026 with the honest user agent, robots.txt honoured and 8 s pacing: **refused on the first request**, stopped there, no retry. 5 documents were collected by hand and imported through the approval route. |
 | Handle redirects | **VERIFIED** | `web/fetcher.py`; `tests/unit/test_web_fetcher.py`, `tests/security/test_ssrf.py` |
 | Handle duplicate pages | **VERIFIED** | Content hashing in `ingestion/pipeline.py`; `test_pipeline_and_vectors.py` |
 | Handle exclusions | **VERIFIED** | `discovery/classify.py`, `web/robots.py`; robots.txt honoured, 8 s pacing |
 | Handle content updates | **VERIFIED** | `ingestion/versioning.py`, `changes.py`; `test_versioning.py` |
-| Re-crawl and refresh at least every 24 h | **PARTIAL** | `jobs/scheduler.py::beat_schedule` is implemented and tested, but **has never run against a site that permits the crawler.** |
+| Conditional requests (ETag / Last-Modified) | **VERIFIED** | `ConditionalValidators`; `If-None-Match` / `If-Modified-Since` sent from the ACTIVE version, 304 handled as `FetchNotModifiedError`. `tests/integration/test_conditional_crawl.py` asserts the headers go out and that a 304 leaves the version, document and chunks untouched. |
+| Distinguish 403 / 404 / 429 / 5xx | **VERIFIED** | `classify_status`; 401/403 and 404/410 are non-retryable, 429 honours `Retry-After` in both legal forms. `tests/unit/test_conditional_fetch.py` (29 cases). |
+| Recursive same-domain + PDF link discovery | **VERIFIED** | `extract_links` / `sync_links` existed but **were never called**; now wired into the crawl path and covered end to end. |
+| Maximum crawl depth | **VERIFIED** | `crawl_max_link_depth` (default 3), `discovered_urls.discovery_depth`, migration `0009_discovery_depth`. |
+| Search-API URL discovery | **PARTIAL** | `GoogleCustomSearchProvider` + `NullSearchProvider` + factory, wired into refresh and unit-tested against mocked responses. **Never run against the live API** — no key is configured. Result-page scraping is refused on ToS grounds. |
+| Re-crawl and refresh at least every 24 h | **PARTIAL** | `beat_schedule` ticks every 15 min and checks `crawl_default_frequency_hours = 24`; `tests/unit/test_refresh_schedule.py` asserts the entry exists, the interval is ≤ 24 h, the tick is far shorter than the interval, and the stalled-run reaper that stops a dead worker's lock freezing the guarantee. Beat is now started by `dev_up.sh` as well as by the production compose file — it was previously missing from the one environment a reviewer actually starts. Still **never run against a site that permits the crawler.** |
 | Detect stale, outdated or conflicting content | **VERIFIED** | `answers/conflicts.py`, `SourceVersion` supersession; benchmark `stale-01`, `stale-02` |
 | Admin on-demand refresh | **VERIFIED** | `POST /admin/crawl/refresh`, `/retry` |
 | Admin monitoring of status, failures, last update | **VERIFIED** | `GET /admin/crawl/overview`, `/runs`; `AdminDashboard.tsx`; `failure_breakdown` records the 403s |
