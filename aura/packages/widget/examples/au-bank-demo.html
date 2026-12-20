@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AU Bank — demonstration host page for the AUra widget</title>
+
+    <!--
+      A bank-style host page, for showing the widget where it is meant to live.
+
+      Two deliberate omissions, both of which would be easy to "improve" and
+      wrong to:
+
+      * **No figures.** Not one interest rate, fee, charge or eligibility
+        rule appears in this page's own markup. Everything numeric a visitor
+        sees must come from the widget, which answers only from indexed AU
+        Bank documents and cites them. A decorative "7.25% p.a." in a hero
+        banner is an invented bank fact sitting next to a tool whose entire
+        claim is that it does not invent bank facts.
+      * **No AU Bank logo or imagery.** The wordmark below is plain text. This
+        file is a test fixture in a public repository, not a bank property.
+
+      The layout is a conventional marketing page on purpose: the widget has
+      to sit on top of real page furniture — a sticky header, cards, a footer
+      — without colliding with any of it, and that is only visible against a
+      page that has those things.
+    -->
+    <style>
+      :root {
+        --au-purple: #54218a;
+        --au-purple-dark: #3d1866;
+        --au-magenta: #c2185b;
+        --ink: #1a1523;
+        --muted: #5b5370;
+        --line: #e6e1ee;
+        --surface: #ffffff;
+        --wash: #faf8fd;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family:
+          "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial,
+          sans-serif;
+        color: var(--ink);
+        background: var(--surface);
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a {
+        color: var(--au-purple);
+      }
+
+      .wrap {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+
+      /* ---- Notice ------------------------------------------------------ */
+
+      .notice {
+        background: #fff4e5;
+        border-bottom: 1px solid #ffd8a8;
+        color: #7a4100;
+        font-size: 13px;
+        padding: 8px 0;
+      }
+
+      .notice strong {
+        font-weight: 600;
+      }
+
+      /* ---- Header ------------------------------------------------------ */
+
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        background: var(--surface);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .bar {
+        display: flex;
+        align-items: center;
+        gap: 32px;
+        height: 72px;
+      }
+
+      .wordmark {
+        font-weight: 700;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+        color: var(--au-purple);
+        white-space: nowrap;
+      }
+
+      .wordmark span {
+        color: var(--au-magenta);
+      }
+
+      nav {
+        display: flex;
+        gap: 26px;
+        font-size: 15px;
+        flex: 1;
+      }
+
+      nav a {
+        color: var(--muted);
+        text-decoration: none;
+        padding: 4px 0;
+        border-bottom: 2px solid transparent;
+      }
+
+      nav a:hover,
+      nav a:focus-visible {
+        color: var(--au-purple);
+        border-bottom-color: var(--au-purple);
+      }
+
+      .btn {
+        display: inline-block;
+        border: 0;
+        border-radius: 999px;
+        padding: 11px 22px;
+        font-size: 15px;
+        font-weight: 600;
+        font-family: inherit;
+        cursor: pointer;
+        text-decoration: none;
+      }
+
+      .btn-primary {
+        background: var(--au-purple);
+        color: #fff;
+      }
+
+      .btn-primary:hover {
+        background: var(--au-purple-dark);
+      }
+
+      .btn-ghost {
+        background: transparent;
+        color: var(--au-purple);
+        border: 1px solid var(--line);
+      }
+
+      /* ---- Hero -------------------------------------------------------- */
+
+      .hero {
+        background:
+          radial-gradient(
+            1100px 420px at 88% -12%,
+            rgba(194, 24, 91, 0.1),
+            transparent
+          ),
+          linear-gradient(180deg, var(--wash), var(--surface));
+        padding: 72px 0 60px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .hero h1 {
+        font-size: clamp(32px, 4.4vw, 50px);
+        line-height: 1.12;
+        letter-spacing: -0.025em;
+        margin: 0 0 18px;
+        max-width: 17ch;
+      }
+
+      .hero p {
+        font-size: 18px;
+        color: var(--muted);
+        max-width: 56ch;
+        margin: 0 0 28px;
+      }
+
+      .hero-actions {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      /* ---- Cards ------------------------------------------------------- */
+
+      section {
+        padding: 64px 0;
+      }
+
+      h2 {
+        font-size: 28px;
+        letter-spacing: -0.02em;
+        margin: 0 0 8px;
+      }
+
+      .lede {
+        color: var(--muted);
+        margin: 0 0 32px;
+        max-width: 62ch;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
+        gap: 20px;
+      }
+
+      .card {
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 24px;
+        background: var(--surface);
+        transition:
+          box-shadow 0.18s ease,
+          transform 0.18s ease;
+      }
+
+      .card:hover {
+        box-shadow: 0 10px 30px rgba(84, 33, 138, 0.09);
+        transform: translateY(-2px);
+      }
+
+      .card h3 {
+        margin: 0 0 8px;
+        font-size: 17px;
+      }
+
+      .card p {
+        margin: 0 0 14px;
+        color: var(--muted);
+        font-size: 15px;
+      }
+
+      .card a {
+        font-size: 15px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+
+      .card a::after {
+        content: " \2192";
+      }
+
+      .pill {
+        display: inline-block;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--au-magenta);
+        background: rgba(194, 24, 91, 0.08);
+        border-radius: 999px;
+        padding: 3px 10px;
+        margin-bottom: 12px;
+      }
+
+      /* ---- Ask strip --------------------------------------------------- */
+
+      .ask {
+        background: var(--au-purple);
+        color: #fff;
+      }
+
+      .ask h2 {
+        color: #fff;
+      }
+
+      .ask p {
+        color: rgba(255, 255, 255, 0.82);
+        max-width: 58ch;
+      }
+
+      .ask .btn-primary {
+        background: #fff;
+        color: var(--au-purple);
+      }
+
+      .ask .btn-primary:hover {
+        background: #f3ecfb;
+      }
+
+      /* ---- Footer ------------------------------------------------------ */
+
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 40px 0;
+        font-size: 14px;
+        color: var(--muted);
+        background: var(--wash);
+      }
+
+      .foot-cols {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+        gap: 28px;
+        margin-bottom: 28px;
+      }
+
+      .foot-cols h4 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--ink);
+        margin: 0 0 10px;
+      }
+
+      .foot-cols ul {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      .foot-cols li {
+        margin-bottom: 7px;
+      }
+
+      .foot-cols a {
+        color: var(--muted);
+        text-decoration: none;
+      }
+
+      .foot-cols a:hover {
+        color: var(--au-purple);
+      }
+
+      .colophon {
+        border-top: 1px solid var(--line);
+        padding-top: 20px;
+        font-size: 13px;
+      }
+
+      /* Keep the last section clear of a bottom-right launcher. */
+      .ask {
+        padding-bottom: 76px;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="notice">
+      <div class="wrap">
+        <strong>Demonstration page.</strong> Not an AU Bank website, and not
+        affiliated with AU Small Finance Bank. It exists to show the AUra
+        widget on a realistic host page. No rate, fee or eligibility figure
+        appears in this page's own content &mdash; ask the assistant, which
+        answers from indexed AU Bank documents and cites each one.
+      </div>
+    </div>
+
+    <header>
+      <div class="wrap bar">
+        <div class="wordmark">AU<span>.</span>Demo</div>
+        <nav>
+          <a href="#accounts">Accounts</a>
+          <a href="#deposits">Deposits</a>
+          <a href="#cards">Cards</a>
+          <a href="#loans">Loans</a>
+          <a href="#support">Support</a>
+        </nav>
+        <button type="button" class="btn btn-ghost" id="ask-header">
+          Ask AUra
+        </button>
+      </div>
+    </header>
+
+    <div class="hero">
+      <div class="wrap">
+        <h1>Banking questions, answered from the source.</h1>
+        <p>
+          Every answer the assistant gives is grounded in a published AU Bank
+          document and carries a citation you can open. When the documents do
+          not support an answer, it says so instead of guessing.
+        </p>
+        <div class="hero-actions">
+          <button type="button" class="btn btn-primary" id="ask-hero">
+            Ask a question
+          </button>
+          <a class="btn btn-ghost" href="#support">Browse support topics</a>
+        </div>
+      </div>
+    </div>
+
+    <section id="accounts">
+      <div class="wrap">
+        <h2>Everyday banking</h2>
+        <p class="lede">
+          Product categories only. For current terms, charges and eligibility,
+          ask the assistant &mdash; it will quote the document and link it.
+        </p>
+        <div class="grid">
+          <div class="card">
+            <span class="pill">Accounts</span>
+            <h3>Savings Account</h3>
+            <p>
+              Balance requirements, service charges and the documents needed to
+              open one.
+            </p>
+            <a href="#" data-ask="What are the service charges on a savings account?"
+              >Ask about savings accounts</a
+            >
+          </div>
+          <div class="card">
+            <span class="pill">Accounts</span>
+            <h3>Current Account</h3>
+            <p>Business banking terms and the published schedule of charges.</p>
+            <a href="#" data-ask="What charges apply to a current account?"
+              >Ask about current accounts</a
+            >
+          </div>
+          <div class="card" id="deposits">
+            <span class="pill">Deposits</span>
+            <h3>Fixed &amp; Recurring Deposits</h3>
+            <p>Tenure options and how interest is published.</p>
+            <a href="#" data-ask="How is interest paid on a fixed deposit?"
+              >Ask about deposits</a
+            >
+          </div>
+          <div class="card" id="cards">
+            <span class="pill">Cards</span>
+            <h3>Debit &amp; Credit Cards</h3>
+            <p>Annual fees, replacement charges and documentation.</p>
+            <a href="#" data-ask="What is the annual fee on a debit card?"
+              >Ask about cards</a
+            >
+          </div>
+          <div class="card" id="loans">
+            <span class="pill">Loans</span>
+            <h3>Loans</h3>
+            <p>Home, personal, vehicle and business lending.</p>
+            <a href="#" data-ask="What documents are needed for a home loan?"
+              >Ask about loans</a
+            >
+          </div>
+          <div class="card" id="support">
+            <span class="pill">Support</span>
+            <h3>Grievance redressal</h3>
+            <p>How a complaint is escalated, and to whom.</p>
+            <a href="#" data-ask="How do I escalate a complaint?"
+              >Ask about support</a
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="ask">
+      <div class="wrap">
+        <h2>Ask in English, Hindi or Hinglish</h2>
+        <p>
+          The assistant detects the language of the question and answers in it.
+          It will not touch an account, a balance or an application, and it
+          refuses any message that looks like it contains a PIN, OTP, CVV or
+          card number.
+        </p>
+        <button type="button" class="btn btn-primary" id="ask-strip">
+          Open the assistant
+        </button>
+      </div>
+    </section>
+
+    <footer>
+      <div class="wrap">
+        <div class="foot-cols">
+          <div>
+            <h4>Products</h4>
+            <ul>
+              <li><a href="#accounts">Savings Account</a></li>
+              <li><a href="#accounts">Current Account</a></li>
+              <li><a href="#deposits">Deposits</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Cards</h4>
+            <ul>
+              <li><a href="#cards">Debit Cards</a></li>
+              <li><a href="#cards">Credit Cards</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Borrow</h4>
+            <ul>
+              <li><a href="#loans">Home Loan</a></li>
+              <li><a href="#loans">Personal Loan</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Help</h4>
+            <ul>
+              <li><a href="#support">Grievance redressal</a></li>
+              <li><a href="#support">Contact</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="colophon">
+          Demonstration host page for the AUra embeddable widget. Not AU Small
+          Finance Bank, not affiliated with it, and not a source of banking
+          information. Product names are used to describe the categories the
+          assistant can be asked about.
+        </div>
+      </div>
+    </footer>
+
+    <!--
+      The integration. One script tag, five attributes, no build step.
+
+      `data-aura-api` is spelled out because the page is served from a static
+      server on one port and the API listens on another; without it the widget
+      would default to this page's own origin and find no API there.
+    -->
+    <script
+      src="../dist/aura.js"
+      data-aura-widget="LNlkPNWiAJM_UcuRwsJLhKCrVSvw1wSA"
+      data-aura-api="http://localhost:8000"
+      data-aura-language="en"
+    ></script>
+
+    <script>
+      /*
+        Why these buttons point at the launcher instead of opening the panel.
+
+        Auto-initialisation calls `AuraWidget.init()` internally and throws
+        the returned handle away (see `src/iife.ts`). `open()`, `close()` and
+        `setLanguage()` live on that handle — the global carries only `init`,
+        `destroyAll` and `count` — so a page integrated purely through script
+        attributes has nothing to call. Calling `init()` again would not
+        reconfigure the existing widget; it would mount a second one.
+
+        A site that needs its own controls should skip `data-aura-widget` and
+        initialise explicitly, keeping the handle:
+
+            const widget = window.AuraWidget.init({
+              widgetId: 'LNlkPNWiAJM_UcuRwsJLhKCrVSvw1wSA',
+              apiBaseUrl: 'http://localhost:8000',
+            });
+            document.getElementById('ask').onclick = () => widget.open();
+
+        This page demonstrates the attribute integration, so it does the
+        honest thing with the buttons rather than faking an API that is not
+        there.
+      */
+      const hint = document.createElement('p');
+      hint.setAttribute('role', 'status');
+      hint.style.cssText =
+        'margin:14px 0 0;font-size:14px;color:#c2185b;font-weight:600;';
+
+      function pointAtLauncher(after) {
+        hint.textContent =
+          'Use the "Ask AUra" launcher at the bottom right of the page ↘';
+        after.insertAdjacentElement('afterend', hint);
+        hint.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+
+      for (const id of ['ask-header', 'ask-hero', 'ask-strip']) {
+        const button = document.getElementById(id);
+        button?.addEventListener('click', () => pointAtLauncher(button));
+      }
+
+      for (const link of document.querySelectorAll('a[data-ask]')) {
+        link.addEventListener('click', (event) => {
+          event.preventDefault();
+          pointAtLauncher(link);
+        });
+      }
+
+      // Proof the bundle loaded and mounted exactly one instance.
+      window.addEventListener('load', () => {
+        console.log('[host] AuraWidget instances:', window.AuraWidget?.count);
+      });
+    </script>
+  </body>
+</html>

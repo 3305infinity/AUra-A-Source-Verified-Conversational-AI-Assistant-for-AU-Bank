@@ -420,6 +420,139 @@ which is what the browser isolation tests drive.
 
 ---
 
+## The verified AU Bank demonstration
+
+Everything in this section was executed on 2026-12-20 against the real backend
+and a real browser. Where a check did not pass, it says so.
+
+### What was run
+
+```bash
+# 1. Build the three bundles.
+cd packages/widget && npm install && npm run build
+
+# 2. Serve the examples directory on the allowlisted port.
+node e2e/static-server.mjs            # -> http://localhost:4173
+
+# 3. The API, from the repository root so .env is read.
+.venv/Scripts/python.exe -m uvicorn app.main:app --app-dir apps/api --port 8000
+
+# 4. Open:
+#    http://localhost:4173/au-bank-demo.html
+```
+
+### Build output
+
+| Path | Raw | Gzipped |
+|---|---|---|
+| `packages/widget/dist/aura.js` | 33,513 B | 11,241 B |
+| `packages/widget/dist/aura-widget.js` | 39,826 B | 12,399 B |
+| `packages/widget/dist/aura-widget.cjs` | 32,681 B | 10,970 B |
+
+`dist/` is gitignored, so the build is a prerequisite, not a checkout. The
+IIFE bundle contains no rollup `var AuraWidget =` wrapper, assigns exactly one
+global, and carries the refuse-to-overwrite guard.
+
+### The widget
+
+Widget id **`LNlkPNWiAJM_UcuRwsJLhKCrVSvw1wSA`**, created through
+`POST /api/v1/widgets`. Publishing it here is safe for the same reason it is
+safe in page source: a widget id is public by construction, is not a
+credential, and is useless from an origin that is not on its allowlist.
+
+| Setting | Value |
+|---|---|
+| `allowed_origins` | `["http://localhost:4173"]` — one exact origin, no wildcard |
+| `assistant_name` | AUra |
+| `theme` / `position` | `light` / `bottom-right` |
+| `accent_colour` | `#54218a` |
+| `default_language` | `en`, with `hi` and `hi-latn` available |
+| `suggested_questions` | 4 |
+| `launcher_label` | Ask AUra |
+
+### The integration
+
+```html
+<script
+  src="../dist/aura.js"
+  data-aura-widget="LNlkPNWiAJM_UcuRwsJLhKCrVSvw1wSA"
+  data-aura-api="http://localhost:8000"
+  data-aura-language="en"
+></script>
+```
+
+Host page: `packages/widget/examples/au-bank-demo.html`. It is a plain HTML
+page with no build step and no framework, and it shares nothing with the React
+application. It carries **no rate, fee or eligibility figure of its own** —
+every number a visitor sees comes from the widget, cited.
+
+### End-to-end results
+
+All thirteen boolean checks pass against the live backend.
+
+| Check | Result |
+|---|---|
+| Host page loads | `200` |
+| Launcher appears, panel opens | yes |
+| Welcome message and 4 suggested questions render | yes |
+| Session created | `POST /session -> 201` |
+| Real question sent and answered | `POST /…/messages -> 201` |
+| Citations render | 2 anchors, 2 claim blocks, `rel="noopener noreferrer"` |
+| Follow-up stays in one conversation | yes, no second `POST /conversations` |
+| Hindi UI applies | yes |
+| Feedback submits | `PUT /…/feedback -> 201` |
+| Close and reopen | yes |
+| Console errors | none |
+| Off-allowlist origin refused | `http://127.0.0.1:4173` blocked by CORS |
+| Credentials in page or storage | none; `localStorage`, `sessionStorage` and `document.cookie` all empty |
+
+The answer quoted AU Bank's consolidated schedule of charges with a page
+number. `127.0.0.1` and `localhost` are **different origins**: only the latter
+is allowlisted, and the former is refused. That is the origin check working.
+
+### Known limitations found while verifying this
+
+1. **The first question after an API restart times out.** BGE-M3 takes about
+   51 seconds to load on CPU and `assistant_timeout_seconds` is 45, so the
+   first request loses the race. Ask one throwaway question to warm the model
+   before demonstrating. The timeout was not raised to paper over this.
+2. **Reopening the panel does not restore the transcript.** Closing and
+   reopening works, but the message log re-renders from the welcome state. The
+   conversation still exists server-side; the widget simply does not refetch
+   it.
+3. **Switching language removes the feedback controls** from answers already
+   on screen, and they do not come back. Rate an answer before changing
+   language.
+4. **`PATCH /api/v1/widgets/{id}` replaces the whole `appearance` object**; it
+   does not merge. Send the complete appearance or the omitted fields revert
+   to their defaults.
+5. **Auto-initialisation gives the host page no handle.** `open()`, `close()`
+   and `setLanguage()` live on the instance `init()` returns, and the
+   attribute path discards it. A page that needs its own controls must skip
+   `data-aura-widget` and call `init()` itself.
+6. The pre-existing widget `CWpNy0…` has `http://::1:5173` in its allowlist,
+   which is not a well-formed origin — the bracketed form is `http://[::1]:5173`.
+
+### Local demonstration versus production
+
+Everything above is **local**. Nothing here has been deployed.
+
+| | Local (verified) | Production (not performed) |
+|---|---|---|
+| Bundle | `dist/aura.js` over `http://localhost:4173` | immutable, versioned CDN path over https |
+| API | `http://localhost:8000` | `https://api.…`, behind TLS |
+| Origins | `http://localhost:4173` | the customer's real https origins |
+| Package | local build only | `npm publish` — **not done**, nothing is on any registry |
+
+For production: build, upload `dist/aura.js` to a versioned immutable path
+(`/aura/v0.1.0/aura.js`), serve it with a long `Cache-Control` and CORS
+permitting the embedding origins, replace the customer's origins in the widget
+allowlist, and point `data-aura-api` at the https API. Do not serve the bundle
+from a mutable `latest` path: a customer's page would silently change
+behaviour on your deploy schedule.
+
+---
+
 ## Troubleshooting
 
 **No launcher appears, and the console says nothing.**
