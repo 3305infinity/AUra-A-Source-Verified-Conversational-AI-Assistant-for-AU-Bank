@@ -641,6 +641,10 @@ transfer to real use and which do not.
 
 | Document | Contents |
 |---|---|
+| [docs/test-results.md](docs/test-results.md) | **The authoritative test record.** Every suite, check, build, migration and live API probe with the command that produced it, and what these numbers are explicitly *not* |
+| [docs/limitations.md](docs/limitations.md) | **Read before believing anything else.** Corpus, language, external integrations, operations, security and technical limits in one place |
+| [docs/security.md](docs/security.md) | Threat model, every control with where it is enforced, data handling, and what is explicitly not claimed |
+| [docs/ppt-traceability.md](docs/ppt-traceability.md) | Every submission-deck claim mapped to code and test, with the corrections the audit forced |
 | [docs/FINAL_SUBMISSION_STATUS.md](docs/FINAL_SUBMISSION_STATUS.md) | The 14-requirement matrix, tests executed with exact results, known gaps, what only the user can do, and the ready-to-record / ready-to-submit judgement |
 | [docs/FINAL_EVALUATION_AND_LIMITATIONS.md](docs/FINAL_EVALUATION_AND_LIMITATIONS.md) | Every number with its command: test counts, synthetic benchmark per provenance, adversarial tiers, local load. Plus the explicit not-claimed list |
 | [docs/FINAL_DEMO_RUNSHEET.md](docs/FINAL_DEMO_RUNSHEET.md) | The 3-minute demo: exact browser actions, exact questions, expected backend state, recovery plan, what must never happen on camera |
