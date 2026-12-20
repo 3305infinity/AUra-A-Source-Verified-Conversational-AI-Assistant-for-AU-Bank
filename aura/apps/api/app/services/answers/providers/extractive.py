@@ -37,6 +37,7 @@ from app.services.answers.base import (
     Language,
 )
 from app.services.answers.facts import extract_facts
+from app.services.answers.furniture import is_page_furniture
 
 # Shared banking vocabulary rather than assistant logic; see the matching note
 # in `answers/service.py`. Nothing in that module imports this package beyond
@@ -52,6 +53,25 @@ _WORD_RE = re.compile(r"[\wऀ-ॿ]+", re.UNICODE)
 
 #: Words carrying no topical signal. Removing them stops a long question
 #: scoring every passage equally well on "the" and "of".
+#:
+#: **The list must cover the same word in every language the product accepts.**
+#: It did not, and the asymmetry was expensive. `how`, `much`, `do` and `will`
+#: were listed; their Hinglish spellings `kitna`, `karna` and `padega` were
+#: not. So "Minimum balance kitna maintain karna padega?" was read as a
+#: six-content-word question, three of whose words no document can ever
+#: contain -- documents do not ask questions -- and those three then made up
+#: most of the *discriminating* set, because a term absent from every passage
+#: is trivially rare. The relevance guard became unsatisfiable and the
+#: question abstained over evidence that was sitting in the retrieved set.
+#: The English spelling of the same question answered fine, which is what
+#: makes this a defect in Hinglish support rather than a judgement about
+#: thresholds.
+#:
+#: The rule for adding a word, so this does not drift back: **only add a term
+#: whose English counterpart is already in this list.** `kitna` earns its
+#: place because `how` and `much` are here; `bhai` does not, however little it
+#: contributes, because no English vocative is here either. Nothing below was
+#: chosen by trying it and seeing whether a case started passing.
 _STOPWORDS: frozenset[str] = frozenset(
     {
         "a",
@@ -97,14 +117,47 @@ _STOPWORDS: frozenset[str] = frozenset(
         "with",
         "you",
         "your",
-        "kya",
-        "hai",
-        "hain",
-        "ka",
-        "ki",
-        "ke",
-        "ko",
-        "se",
+        # --- Hinglish, each paired with an English entry already above ----
+        "kya",  # what
+        "hai",  # is
+        "hain",  # are
+        "ka",  # of
+        "ki",  # of
+        "ke",  # of
+        "ko",  # to
+        "se",  # from
+        "kitna",  # how much
+        "kitne",  # how many
+        "kitni",  # how much
+        "karna",  # do
+        "karne",  # do
+        "karta",  # does
+        "karte",  # do
+        "padega",  # will have to
+        "padta",  # has to
+        "hota",  # is
+        "hoti",  # is
+        "hote",  # are
+        "mujhe",  # me
+        "mera",  # my
+        "meri",  # my
+        "aap",  # you
+        "aapka",  # your
+        "aapki",  # your
+        "kaun",  # who
+        "kaunsa",  # which
+        "kaunsi",  # which
+        "kahan",  # where
+        "kab",  # when
+        "kyun",  # why
+        "kyu",  # why
+        "mein",  # in
+        "par",  # on
+        "aur",  # and
+        "ye",  # this
+        "wo",  # that
+        "woh",  # that
+        # --- Devanagari, the same words again -----------------------------
         "है",
         "हैं",
         "का",
@@ -115,6 +168,25 @@ _STOPWORDS: frozenset[str] = frozenset(
         "में",
         "पर",
         "और",
+        "कितना",  # how much
+        "कितने",  # how many
+        "कितनी",  # how much
+        "करना",  # do
+        "करने",  # do
+        "पड़ेगा",  # will have to
+        "होता",  # is
+        "होती",  # is
+        "मुझे",  # me
+        "मेरा",  # my
+        "आप",  # you
+        "आपका",  # your
+        "कौन",  # who
+        "कौनसा",  # which
+        "कहाँ",  # where
+        "कब",  # when
+        "क्यों",  # why
+        "यह",  # this
+        "वह",  # that
         "क्या",
     }
 )
@@ -186,8 +258,14 @@ def _relevance_tokens(
     return _tokens(normalised.original) or question_tokens
 
 
-def _is_structural_markdown(piece: str) -> bool:
+def _is_structure(piece: str) -> bool:
     """True for a line that is document *structure* rather than a statement.
+
+    Two kinds, and they are found by different means. Markdown structure is
+    *syntax* and is matched below. Layout structure — a navigation bar, a tab
+    strip, a table of contents — survives extraction as ordinary prose-shaped
+    text with no syntax at all, and is matched by `is_page_furniture`; see
+    `answers/furniture.py` for the answer that made it necessary.
 
     Crawled and uploaded Markdown keeps its syntax in the stored chunk, and
     the splitter breaks on newlines, so a heading arrives here looking exactly
@@ -218,24 +296,49 @@ def _is_structural_markdown(piece: str) -> bool:
     if _RULE_RE.match(stripped):
         return True
     # A bullet or list marker with nothing after it.
-    return bool(_EMPTY_MARKER_RE.match(stripped))
+    if _EMPTY_MARKER_RE.match(stripped):
+        return True
+    # A menu, tab strip or heading that arrived without any syntax to give it
+    # away. Last because it is the only one of these that has to reason about
+    # the words rather than the punctuation.
+    return is_page_furniture(stripped)
 
 
 def _sentences(text: str) -> list[str]:
     """Split a passage, keeping anything substantial enough to stand alone."""
     pieces = split_sentences(text)
     kept = [
-        piece
-        for piece in pieces
-        if len(piece) >= _MIN_SENTENCE_CHARS and not _is_structural_markdown(piece)
+        piece for piece in pieces if len(piece) >= _MIN_SENTENCE_CHARS and not _is_structure(piece)
     ]
     if kept:
         return kept
-    # A short passage that never splits is still usable whole -- unless it is
-    # structure, which is what the filter above just rejected. Falling back to
-    # the raw text there would hand a heading straight back as a claim.
+
+    # Nothing survived. The fallback below exists for a passage too short to
+    # split -- a single line that the length floor would otherwise discard --
+    # and it must not run when the passage *did* split, because then every
+    # piece has already been looked at and rejected, and handing the whole
+    # back re-admits exactly the text that was just thrown out.
+    #
+    # That is not hypothetical. Asked "What is the interest rate on a personal
+    # loan?" the provider answered with the site's footer sitemap:
+    #
+    #     AU Refer-A-Friend / AU 0101 Business App / Premium Banking / ...
+    #     Savings Account Interest Rates / Fixed Deposit Interest Rates
+    #
+    # Twenty-three lines, every one of them rejected individually -- most
+    # below the length floor, the rest page furniture -- and then glued back
+    # together into a single claim. The reassembled block escaped the
+    # furniture test for the silliest possible reason: the product name
+    # "AU 0101" contains digits, and a line carrying a figure is deliberately
+    # left alone so that a fee is never filtered out of an answer.
+    #
+    # So the rule is about provenance, not shape: text that has already been
+    # judged piece by piece does not get a second hearing as a block.
+    if len(pieces) > 1:
+        return []
+
     whole = text.strip()
-    return [whole] if whole and not _is_structural_markdown(whole) else []
+    return [whole] if whole and not _is_structure(whole) else []
 
 
 class ExtractiveAnswerProvider(AnswerProvider):
@@ -317,10 +420,13 @@ class ExtractiveAnswerProvider(AnswerProvider):
         for _score, sentence, item in scored:
             if len(claims) >= self._max_claims:
                 break
-            normalised = " ".join(sentence.lower().split())
-            if normalised in seen:
+            # Not `normalised`: that name is already bound to the
+            # NormalisedQuery for this question further up, and reusing it here
+            # shadowed it with a str. Harmless at runtime, three mypy errors.
+            dedupe_key = " ".join(sentence.lower().split())
+            if dedupe_key in seen:
                 continue
-            seen.add(normalised)
+            seen.add(dedupe_key)
             claims.append(DraftClaim(text=sentence, chunk_ids=(item.chunk_id,)))
 
         return DraftAnswer(

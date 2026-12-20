@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fees and charges — AU Bank</title>
+    <!--
+      A stand-in for a page the widget would be embedded on.
+
+      It exists so the widget can be photographed where it actually runs — on
+      somebody else's page — rather than on the React app, which is a
+      different product surface. The earlier `/embed` capture pointed at a
+      route that does not exist; React Router redirected it to `/`, so the
+      image showed the full web app and was labelled as the widget.
+
+      Served from apps/web/public, so its origin is http://localhost:5173 —
+      one of the widget's registered allowed origins. A request from anywhere
+      else is refused by the API, not merely hidden in the browser.
+
+      The styling here is deliberately plain and nothing like AUra's. That is
+      the point: the widget renders inside a shadow root, so this page cannot
+      style it and it cannot style this page.
+
+      `/aura-widget.js` beside this file is a copy of the widget's IIFE build.
+      Refresh it after changing the widget:
+
+          (cd packages/widget && npm run build)
+          cp packages/widget/dist/aura.js apps/web/public/aura-widget.js
+
+      Open it at http://localhost:5173/widget-host.html — NOT at
+      http://[::1]:5173. The widget's registered origins are literal strings
+      and the bracketed IPv6 form does not match one, so the config request is
+      refused and no launcher appears. That is the origin check working.
+    -->
+    <style>
+      :root { font-family: Georgia, "Times New Roman", serif; }
+      body { margin: 0; background: #fff; color: #1a1a1a; line-height: 1.65; }
+      header { border-bottom: 3px solid #6b1f4e; padding: 1.25rem 2rem; }
+      header strong { font-size: 1.15rem; letter-spacing: 0.02em; }
+      nav { font-size: 0.85rem; color: #6b6b6b; margin-top: 0.35rem; }
+      main { max-width: 46rem; margin: 0 auto; padding: 2rem 2rem 6rem; }
+      h1 { font-size: 1.6rem; margin: 0 0 0.25rem; }
+      .lede { color: #555; margin-top: 0; }
+      table { border-collapse: collapse; width: 100%; margin: 1.5rem 0; font-size: 0.92rem; }
+      th, td { border: 1px solid #ddd; padding: 0.55rem 0.7rem; text-align: left; }
+      th { background: #f6f2f5; }
+      .note { font-size: 0.85rem; color: #6b6b6b; border-top: 1px solid #eee; padding-top: 1rem; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>AU BANK</strong>
+      <nav>Personal Banking &nbsp;·&nbsp; Business Banking &nbsp;·&nbsp; Rates &nbsp;·&nbsp; Service Fees</nav>
+    </header>
+
+    <main>
+      <h1>Fees and charges</h1>
+      <p class="lede">
+        Schedules of charges for savings accounts, current accounts, cards and
+        loans. Published documents only.
+      </p>
+
+      <p>
+        Charges vary by account variant and by the programme a customer is
+        enrolled in. The consolidated schedule below is the authoritative
+        document; individual product pages summarise it.
+      </p>
+
+      <table>
+        <thead>
+          <tr><th>Document</th><th>Applies to</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Consolidated schedule of charges — resident savings accounts</td><td>All resident savings variants</td></tr>
+          <tr><td>Current account service fees</td><td>Current account variants</td></tr>
+          <tr><td>Debit card charges</td><td>Cards linked to the above</td></tr>
+        </tbody>
+      </table>
+
+      <p>
+        Questions about a specific charge can be put to the assistant in the
+        corner of this page. It answers only from the documents listed here and
+        cites the one it used.
+      </p>
+
+      <p class="note">
+        This page is a local test harness in the AUra repository, not an AU Bank
+        page, and its table lists document names only — no figures. The
+        assistant beside it is live and answers from the imported AU Bank PDFs.
+      </p>
+    </main>
+
+    <script
+      src="/aura-widget.js"
+      data-aura-widget="CWpNy0uDSGzMY2D2NVc2bNNpBUIMoElh"
+      data-aura-api="http://localhost:8000"
+    ></script>
+  </body>
+</html>

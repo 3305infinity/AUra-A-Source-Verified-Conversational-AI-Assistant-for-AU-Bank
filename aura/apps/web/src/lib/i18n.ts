@@ -40,6 +40,13 @@ export interface Strings {
   /** Heading shown when no authorised content has been indexed yet. */
   awaitingContentTitle: string
   /**
+   * Shown when the corpus status call *failed*, which is not the same thing
+   * as an empty corpus. Conflating the two told a user "nothing is indexed"
+   * on a cold start, which was simply false.
+   */
+  statusUnavailableTitle: string
+  statusUnavailableBody: string
+  /**
    * Body for that state. It must not imply the assistant is broken — it is
    * working correctly and has nothing approved to read.
    */
@@ -143,6 +150,9 @@ const en: Strings = {
   awaitingContentTitle: 'Knowledge base awaiting authorised content',
   awaitingContentBody:
     'No approved source documents have been indexed yet, so AUra has nothing it is allowed to quote. Ask a question and it will tell you plainly that the evidence is missing rather than guess. An administrator can import approved documents from the admin dashboard.',
+  statusUnavailableTitle: 'Could not check the knowledge base',
+  statusUnavailableBody:
+    'The corpus status request did not come back, so this screen cannot say what is indexed. It may simply be starting up. Ask a question — the answer itself is unaffected, and it will cite a source or tell you the evidence is missing.',
   suggestionsFromCorpus: 'From your indexed documents',
   you: 'You',
   assistant: 'AUra',
@@ -226,6 +236,9 @@ const hi: Strings = {
   awaitingContentTitle: 'ज्ञान-भंडार अधिकृत सामग्री की प्रतीक्षा में है',
   awaitingContentBody:
     'अभी तक कोई अनुमोदित स्रोत दस्तावेज़ अनुक्रमित नहीं हुआ है, इसलिए AUra के पास उद्धृत करने योग्य कुछ नहीं है। प्रश्न पूछने पर वह अनुमान लगाने के बजाय स्पष्ट रूप से बताएगा कि प्रमाण उपलब्ध नहीं है। प्रशासक एडमिन डैशबोर्ड से अनुमोदित दस्तावेज़ आयात कर सकते हैं।',
+  statusUnavailableTitle: 'ज्ञान-भंडार की स्थिति जाँची नहीं जा सकी',
+  statusUnavailableBody:
+    'कॉर्पस स्थिति का अनुरोध वापस नहीं आया, इसलिए यह स्क्रीन नहीं बता सकती कि क्या अनुक्रमित है। संभव है कि सिस्टम अभी शुरू हो रहा हो। प्रश्न पूछें — उत्तर पर इसका कोई असर नहीं पड़ता; वह या तो स्रोत बताएगा या कहेगा कि प्रमाण उपलब्ध नहीं है।',
   suggestionsFromCorpus: 'आपके अनुक्रमित दस्तावेज़ों से',
   you: 'आप',
   assistant: 'AUra',
@@ -309,6 +322,9 @@ const hinglish: Strings = {
   awaitingContentTitle: 'Knowledge base authorised content ka intezaar kar raha hai',
   awaitingContentBody:
     'Abhi tak koi approved source document index nahi hua hai, isliye AUra ke paas quote karne ke liye kuch nahi hai. Question poochhne par wo guess karne ke bajaye saaf bata dega ki evidence nahi hai. Administrator admin dashboard se approved documents import kar sakte hain.',
+  statusUnavailableTitle: 'Knowledge base ka status check nahi ho paaya',
+  statusUnavailableBody:
+    'Corpus status ka request wapas nahi aaya, isliye ye screen nahi bata sakti ki kya indexed hai. Ho sakta hai system abhi start ho raha ho. Question poochhein — answer par koi farq nahi padta; wo ya to source batayega ya kahega ki evidence nahi hai.',
   suggestionsFromCorpus: 'Aapke indexed documents se',
   you: 'Aap',
   assistant: 'AUra',

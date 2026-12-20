@@ -462,7 +462,7 @@ actually existed five of them returned `insufficient_evidence`.
 
 ### Partial
 
-- **The AU Bank corpus — 2 documents, 28 chunks, imported by hand.** The
+- **The AU Bank corpus — 5 documents, 112 chunks, imported by hand.** The
   crawler has still fetched nothing (see *Blocked* below). What is in the
   corpus got there this way, and only this way:
 
@@ -478,11 +478,26 @@ actually existed five of them returned `insufficient_evidence`.
      ("W.e.f 5th Apr 2026…"). Nothing was inferred from a file timestamp or a
      sitemap date.
 
-  **The fee tables are not in those two documents.** Both pages are wrappers:
-  the numbers live in PDFs the page links to ("Download PDF for all Savings
-  Account service fees and charges"). Reading the saved page's DOM found 277
-  such links, all on `www.au.bank.in`; the next request to that host returned
-  403 and fetching stopped. The 15 most useful are listed in
+  3. **PDFs collected in a browser.** The fee tables are not in those two
+     pages — both are wrappers, and the numbers live in PDFs they link to.
+     Three were downloaded by hand on 20 Dec and imported the same way:
+     AU Bank's **consolidated savings schedule of charges** (58 chunks), the
+     FCRA utilisation savings SOC and the government current account SOC
+     (13 each). Their URLs came from the recorded link extraction, not from
+     guesswork.
+
+  That is enough to answer a real fee question with a real citation:
+  *"What are the debit card annual charges?"* → `completed` / `answered`,
+  **5 claims, every one cited** to page 4 of the savings schedule, one of them
+  reading *"Annual Maintenance Charge of ₹2,000/- plus GST will be levied…"*.
+
+  **Why it stops at five, for two separate reasons.** Reading the saved page's
+  DOM found 277 PDF links, all on `www.au.bank.in`; the next request to that
+  host returned 403 and fetching stopped. Separately, of the 22 PDFs
+  downloaded by hand, **13 have zero extractable text** — they are scanned
+  images, including every current-account charge sheet. OCR is disabled, so
+  `pack_helper.py --collect` rejects them rather than importing an empty
+  document. The 15 most useful links are listed in
   [`docs/MANUAL_DOWNLOADS.md`](docs/MANUAL_DOWNLOADS.md) as clickable links
   for a person with a browser. `scripts/pack_helper.py --collect` files what
   they save, under the right name, rejecting any file with no text layer;
@@ -524,32 +539,43 @@ actually existed five of them returned `insufficient_evidence`.
 
 ## Current test state
 
-Measured 19 December 2026.
+Measured 20 December 2026, final run.
 
 ```
-pytest tests/ -q                         2268 passed, 2 skipped, 0 failed   (19:10, exit 0)
+pytest tests/ -q                         2477 passed, 2 skipped, 0 failed   (20m 34s, exit 0)
+pytest tests/security/ -q                 340 collected (inside the 2477)
 ruff check apps/api/app tests scripts    All checks passed!
-ruff format --check .                    11 of 322 files would be reformatted  (see below)
-mypy apps/api/app                        1 error in 1 file (187 checked)       (see below)
+ruff format --check .                    4 pre-existing files would reformat  (none of them ours)
+mypy apps/api/app                        1 error in 1 file (190 checked)       (see below)
 alembic check (AURA_MIGRATION_TARGET=test)  No new upgrade operations detected.
 pip check                                No broken requirements found.
-npm test (apps/web)                      298 passed, 18 files
+npm test (apps/web)                      305 passed, 19 files
 npm test (packages/widget)                89 passed,  4 files
-tsc -b --force / eslint . / vite build   exit 0 / exit 0 / built in 15.55s
-widget build / npm pack --dry-run        exit 0 / 17 files, 139.3 kB (not published)
+tsc -b --force / eslint . / vite build   exit 0 / exit 0 / built in 13.75s
+widget build / npm pack --dry-run        exit 0 / 17 files, 138.7 kB (not published)
 ```
 
-**2270 backend tests are collected in total**; the full run executes all but
-the 2 skips. Of those, 15 are `redis`-marked and 129 are model-gated
-(`real_embeddings`, `asr_local`, `ffmpeg`) — all of which **run** here,
-because the BGE-M3 and faster-whisper weights are cached locally.
+The 2 skips are skipped by their own conditions, not by configuration, and are
+never counted as passes. Of the tests that run, 15 are `redis`-marked and 129
+are model-gated (`real_embeddings`, `asr_local`, `ffmpeg`) — all of which
+**do** run here, because the BGE-M3 and faster-whisper weights are cached
+locally.
+
+An earlier run on **19 December 2026** printed `2268 passed, 2 skipped` with
+298 frontend tests in 18 files. The growth since is new tests, not new
+features: +34 page-furniture tests and +26 stopword-parity tests on the
+backend, +4 on the frontend. Full run history, including two runs that
+reported database setup errors under load and the clean re-runs that
+disproved the flakiness hypothesis, is in
+[`docs/FINAL_EVALUATION_AND_LIMITATIONS.md`](docs/FINAL_EVALUATION_AND_LIMITATIONS.md).
 
 Two entries above are not clean, and are reported rather than rounded off:
 
-- **`ruff format --check`** flags 11 files. 5 are committed files this work did
-  not touch and that were already unformatted; the rest were formatted during
-  the final pass and are clean now. The figure is honest for the tree as a
-  whole and will go to 0 when the pre-existing 5 are formatted deliberately.
+- **`ruff format --check`** flags 4 files, all committed files this work did
+  not touch and that were already unformatted (`test_corpus_isolation.py`,
+  `test_host_validation.py`, `test_corpus_suggestions.py`,
+  `test_harm_classification.py`). Every file this work did touch is formatted.
+  The figure will go to 0 when those 4 are formatted deliberately.
 - **`mypy`** reports one error, in `app/services/corpus/suggestions.py:355` — a
   `BooleanClauseList` assigned to a `BinaryExpression[bool] | None` variable.
   It is pre-existing, in an unmodified file, and is a type-annotation
@@ -600,6 +626,22 @@ transfer to real use and which do not.
 ---
 
 ## Documentation
+
+### Submission set
+
+| Document | Contents |
+|---|---|
+| [docs/FINAL_SUBMISSION_STATUS.md](docs/FINAL_SUBMISSION_STATUS.md) | The 14-requirement matrix, tests executed with exact results, known gaps, what only the user can do, and the ready-to-record / ready-to-submit judgement |
+| [docs/FINAL_EVALUATION_AND_LIMITATIONS.md](docs/FINAL_EVALUATION_AND_LIMITATIONS.md) | Every number with its command: test counts, synthetic benchmark per provenance, adversarial tiers, local load. Plus the explicit not-claimed list |
+| [docs/FINAL_DEMO_RUNSHEET.md](docs/FINAL_DEMO_RUNSHEET.md) | The 3-minute demo: exact browser actions, exact questions, expected backend state, recovery plan, what must never happen on camera |
+| [docs/FINAL_VIDEO_VOICEOVER.md](docs/FINAL_VIDEO_VOICEOVER.md) | The 2:45 voiceover with timings, reading notes, and a demonstrated-vs-not table |
+| [docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md](docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md) | Growing the AU Bank corpus: priority order, exact filenames, collect → manifest → register → import → verify, and the two failure modes that have actually bitten us |
+| [docs/ppt-outline.md](docs/ppt-outline.md) | 12 slides with visual, ≤4 points, speaker notes and a named supporting screenshot each |
+| [docs/PS_COMPLIANCE_AUDIT.md](docs/PS_COMPLIANCE_AUDIT.md) | **Start here for compliance.** Audited against the *actual* problem statement, bullet by bullet: all 5 Must Have tasks, 10/10 minimum expectations, 7/7 benchmark categories, 11/11 test scenarios, 5/9 result metrics — and the five obligations the older matrix missed |
+| [docs/ps-traceability.md](docs/ps-traceability.md) | Requirement-by-requirement, with the implementing file and the test behind every row. Built from a transcription — read `PS_COMPLIANCE_AUDIT.md` alongside it |
+| [docs/screenshots/README.md](docs/screenshots/README.md) | What each image shows, which corpus it was taken against, and which ones are superseded |
+
+### Reference
 
 | Document | Contents |
 |---|---|

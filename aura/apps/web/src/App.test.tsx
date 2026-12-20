@@ -185,6 +185,30 @@ describe('App', () => {
       expect(within(log).getByText('You')).toBeInTheDocument()
     })
 
+    it('replaces the typed credential with what the server stored', async () => {
+      const user = userEvent.setup()
+      // The server strips an OTP before it writes the user turn, so what it
+      // hands back is not what was typed.
+      mockConversationApi({
+        answers: [makeAssistantResponse()],
+        storeQuestionAs: (question) => question.replace(/\d{6}/, '[redacted]'),
+      })
+
+      renderApp()
+      await waitForReady()
+      await user.type(screen.getByRole('textbox'), 'Transfer money, my OTP is 123456{Enter}')
+
+      const log = screen.getByRole('log')
+      await waitFor(() =>
+        expect(within(log).getByText('Transfer money, my OTP is [redacted]')).toBeInTheDocument(),
+      )
+      // The optimistic bubble held the raw OTP on screen for the rest of the
+      // session, under a notice saying it had been removed. Nowhere on the
+      // page, not only in the transcript — the sidebar titles the thread from
+      // the same text.
+      expect(document.body.textContent).not.toContain('123456')
+    })
+
     it('creates the thread on the first question, not before', async () => {
       const user = userEvent.setup()
       const api = mockConversationApi({ answers: [makeAssistantResponse()] })

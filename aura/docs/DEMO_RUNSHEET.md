@@ -54,7 +54,7 @@ The environment variable matters. Without it the API starts in `development`
 corpus mode, which also serves the repository's clearly-labelled synthetic
 fixture (`SAMPLE-NOT-AU-BANK-fee-schedule.md`). In `submission` mode that
 document is excluded from retrieval entirely, so nothing on screen can come
-from anywhere but the two real AU Bank PDFs. Verified both ways on 20 Dec
+from anywhere but the five real AU Bank PDFs. Verified both ways on 20 Dec
 2026: the ten answers below are identical in either mode, and no synthetic
 text appeared in either run — but run the demo in submission mode anyway, so
 the guarantee is structural rather than lucky.
@@ -69,8 +69,12 @@ everything back.
 
 ## If a case behaves differently
 
+**This runsheet has been superseded by
+[`FINAL_DEMO_RUNSHEET.md`](FINAL_DEMO_RUNSHEET.md)**, which was written after
+three more documents were imported on 20 Dec 2026 and reflects what the
+corpus answers now. Use that one to record.
+
 The corpus decides cases 1–4. Run `GET /api/v1/corpus/status` and check
-`authorised_documents`: at the time of writing it is 2, with 28 chunks. If
-somebody has since imported the linked fee PDFs, cases 1, 2 and 4 should
-answer **with a citation to the PDF's own URL** — and if they answer without
-one, stop the demo and say so.
+`authorised_documents`: it is now **5, with 112 chunks**. Cases that abstained
+when this file was written may now answer, **with a citation to the PDF's own
+URL** — and if any answers *without* one, stop the demo and say so.

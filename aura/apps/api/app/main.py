@@ -260,9 +260,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def request_context(request: Request, call_next):  # type: ignore[no-untyped-def]
         """Attach a correlation ID and reject oversized non-upload bodies.
 
-        The upload route enforces its own (larger) streaming limit, so it is
-        exempt here; this guard protects JSON endpoints from a large body being
-        buffered before validation.
+        The upload routes enforce their own (larger) streaming limit, so they
+        are exempt here; this guard protects JSON endpoints from a large body
+        being buffered before validation.
+
+        There are two such routes, not one. `POST /documents` is the obvious
+        one. `POST /admin/sources/{id}/import` is the authorised-content path —
+        the way a bank's own PDFs enter the corpus without crawling — and it
+        validates its own body against `max_upload_bytes` in
+        `routes/admin.py`. Until it was listed here it inherited the 1 MB JSON
+        ceiling, so importing a 4.3 MB schedule of charges returned 413 while
+        the route that would have accepted it was never reached. Every
+        document already in the corpus happened to be under 1 MB, which is why
+        this went unnoticed.
 
         The correlation ID is also bound into structlog's context variables so
         that *every* log line emitted while handling this request carries it,
@@ -281,7 +291,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             content_length = request.headers.get("content-length")
-            is_upload = request.url.path.endswith("/documents") and request.method == "POST"
+            path = request.url.path
+            is_upload = request.method == "POST" and (
+                path.endswith("/documents") or path.endswith("/import")
+            )
             if content_length and not is_upload:
                 try:
                     declared = int(content_length)

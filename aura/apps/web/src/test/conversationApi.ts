@@ -36,6 +36,17 @@ export interface ConversationApiOptions {
   /** Status the *next* message submission fails with, if any. */
   failMessagesWith?: { status: number; body: unknown } | null
   /**
+   * What the server stores for the user turn, given what was submitted.
+   *
+   * Defaults to storing the question verbatim. The real server does not
+   * always do that: a message carrying an OTP, PIN, CVV or full card number
+   * is stripped before it is written, so the stored turn reads `my OTP is
+   * [redacted]`. Pass a transform to exercise that, without restating the
+   * server's redaction rules here — the point under test is that the client
+   * adopts whatever the server stored, whatever the rule was.
+   */
+  storeQuestionAs?: (question: string) => string
+  /**
    * Corpus status served to the welcome screen and the sidebar.
    *
    * Defaults to a corpus that holds verified suggestions, because that is the
@@ -316,13 +327,15 @@ export function mockConversationApi(options: ConversationApiOptions = {}) {
       const response = answers.length > 1 ? answers.shift()! : answers[0]
       if (!response) throw new Error('mockConversationApi: no answer configured')
 
-      const turn = makeStoredTurn(String(body?.question ?? ''), response)
+      const asked = String(body?.question ?? '')
+      const stored = options.storeQuestionAs ? options.storeQuestionAs(asked) : asked
+      const turn = makeStoredTurn(stored, response)
       if (key) byKey.set(key, turn)
       thread.messages.push(...turn)
       thread.summary.message_count = thread.messages.length
       thread.summary.updated_at = new Date().toISOString()
       if (thread.summary.title === 'New conversation') {
-        thread.summary.title = String(body?.question ?? '').slice(0, 60)
+        thread.summary.title = stored.slice(0, 60)
       }
       return json(
         {

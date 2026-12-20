@@ -324,7 +324,15 @@ JSON) and `/aura/proxy` (nginx). The nginx log format deliberately omits the
 client IP; CloudFront's own logs hold it if it is ever needed, which keeps one
 fewer copy of personal data in a second system.
 
-Eight alarms, chosen to be actionable rather than numerous — an alarm nobody
+**None of this is provisioned.** There is no CloudWatch alarm definition, no
+Terraform or CDK, and nothing in `deploy/` that creates any of it — this
+section is a design, written so that whoever deploys has the decisions already
+made. Nothing in this repository has ever been deployed, so no alarm here has
+ever fired or been tested. `deploy/docker-compose.prod.yml` does define real
+container `healthcheck` blocks for Postgres, Redis and the API; those are the
+only monitoring that exists as code.
+
+Nine alarms, chosen to be actionable rather than numerous — an alarm nobody
 acts on trains people to ignore the ones that matter:
 
 | Alarm | Condition | What it means |

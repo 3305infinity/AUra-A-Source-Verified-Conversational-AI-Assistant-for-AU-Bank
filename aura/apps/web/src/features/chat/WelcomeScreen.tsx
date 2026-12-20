@@ -48,10 +48,13 @@ export function WelcomeScreen({
   const { status, loadState } = useCorpusStatus()
   const suggestions = status?.suggestions ?? []
 
-  // "Awaiting content" covers the error case too. If the status call failed we
-  // cannot say what the corpus holds, and the one thing we must not do is
-  // guess at questions — so the cautious copy is also the correct copy.
-  const awaiting = loadState !== 'loading' && suggestions.length === 0
+  // Three states, not two. Offering no questions is right in both of the
+  // non-loading ones — we must never guess at questions — but the *sentence*
+  // differs. "No approved source documents have been indexed yet" is a claim
+  // about the corpus, and when the status call merely failed we do not know
+  // that; saying it on a cold start was telling the user something false.
+  const unavailable = loadState === 'error'
+  const awaiting = loadState === 'ready' && suggestions.length === 0
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col items-center px-4 py-10 text-center sm:py-16">
@@ -153,7 +156,18 @@ export function WelcomeScreen({
           </div>
         )}
 
-        {awaiting && <AwaitingContent strings={strings} />}
+        {awaiting && (
+          <Notice
+            title={strings.awaitingContentTitle}
+            body={strings.awaitingContentBody}
+          />
+        )}
+        {unavailable && (
+          <Notice
+            title={strings.statusUnavailableTitle}
+            body={strings.statusUnavailableBody}
+          />
+        )}
 
         {suggestions.length > 0 && (
           <>
@@ -195,14 +209,18 @@ export function WelcomeScreen({
 }
 
 /**
- * Shown when the corpus holds nothing the assistant is allowed to quote.
+ * The one panel behind both non-loading empty states.
  *
- * Phrased as a state of the knowledge base, not a fault of the assistant,
- * because that is what it is. The composer stays enabled underneath: a
- * question asked now gets a truthful "not enough evidence", which is a more
- * convincing demonstration of the grounding rules than a disabled input.
+ * Each is phrased as a state of the system, not a fault of the assistant.
+ * "Nothing is indexed" and "we could not reach the knowledge base" are
+ * different facts, and the component must not be able to say the first when
+ * only the second is known — hence the caller passes the sentence in.
+ *
+ * The composer stays enabled underneath either one: a question asked now gets
+ * a truthful "not enough evidence", which is a more convincing demonstration
+ * of the grounding rules than a disabled input.
  */
-function AwaitingContent({ strings }: { strings: Strings }) {
+function Notice({ title, body }: { title: string; body: string }) {
   return (
     <div
       role="status"
@@ -210,11 +228,9 @@ function AwaitingContent({ strings }: { strings: Strings }) {
     >
       <p className="flex items-center gap-2 text-sm font-medium text-ink">
         <Inbox className="h-4 w-4 shrink-0 text-ink-subtle" aria-hidden="true" />
-        {strings.awaitingContentTitle}
+        {title}
       </p>
-      <p className="mt-2 text-[0.8125rem] leading-6 text-ink-muted">
-        {strings.awaitingContentBody}
-      </p>
+      <p className="mt-2 text-[0.8125rem] leading-6 text-ink-muted">{body}</p>
     </div>
   )
 }

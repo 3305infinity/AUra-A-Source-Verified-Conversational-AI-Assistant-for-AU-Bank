@@ -17,19 +17,37 @@ status. Four statuses are used and they mean exactly what they say:
 
 ### Two honesty notes, up front
 
-**The source document.** The original challenge PDF is not in this
-repository. This matrix is built from the requirement list as transcribed into
-the implementation request, enumerated item by item. Where a requirement in
-the original document is phrased differently, or is absent here, this matrix
-is incomplete in that respect and should be read against the original.
+**The source document.** This matrix was built from the requirement list as
+transcribed into the implementation request, not from the challenge document
+itself, and it warned that it might therefore be incomplete.
 
-**AU Bank's corpus is not indexed.** Every crawl of `au.bank.in` returns HTTP
-403 from the bank's edge. Working around that would mean defeating a bot
-control, which is out of bounds — so the corpus holds **zero AU Bank
-documents**. Consequently *no row anywhere in this matrix states AU Bank
-answer accuracy*, and the rows that would depend on it are marked BLOCKED with
-that reason. The evaluation dataset `evaluation/datasets/v1/au_bank.jsonl` is
-deliberately empty and says so in its own header. See `docs/corpus.md`.
+**That warning has since been acted on.** The original problem statement was
+supplied on 20 Dec 2026 and audited bullet by bullet in
+[`PS_COMPLIANCE_AUDIT.md`](PS_COMPLIANCE_AUDIT.md). It found **five
+obligations this matrix does not carry** — human evaluation, answer
+correctness, retrieval relevance on real content, answer completeness, and
+estimated cost per interaction — all of them measurement or reporting
+requirements rather than missing capability. **Read that document alongside
+this one; where the two differ, it is the authority**, because it is the one
+built from the real text.
+
+**AU Bank's corpus is all but unindexed.** Every crawl of `au.bank.in` returns
+HTTP 403 from the bank's edge. Working around that would mean defeating a bot
+control, which is out of bounds. Five documents were collected by hand and
+imported on 20 Dec 2026 — `/service-fee`, `/fincare-service-fee` and three
+linked PDFs including the consolidated savings schedule of charges — so the
+corpus holds **5 AU Bank documents and 112 chunks**. Enough to prove grounding
+and citation end to end on authorised content, and nothing like enough to
+measure accuracy.
+
+Consequently *no row anywhere in this matrix states AU Bank answer accuracy*.
+The two rows that would depend on it — "AU Bank answer accuracy" in §2 and
+"Language quality on AU Bank content" in §3 — stay **NOT TESTED** for that
+reason; the single **BLOCKED** row is the crawl itself. The
+evaluation dataset `evaluation/datasets/v1/au_bank.jsonl` is still empty and
+says so in its own header: **0 examples have ever been scored against
+authorised AU Bank content.** See `docs/corpus.md` and
+`docs/FINAL_EVALUATION_AND_LIMITATIONS.md`.
 
 A reader in a hurry should take away: the pipeline is built and tested;
 whether it answers AU Bank questions correctly is **not established**, and
@@ -58,8 +76,8 @@ nothing in this repository claims otherwise.
 | Removed / unavailable source handling | Medium | `is_active`, `VersionStatus.SUPERSEDED`; excluded by `visible_chunk_predicate` | `tests/integration/test_corpus_isolation.py`, `test_versioning.py` | — | VERIFIED |
 | Admin visibility into crawl progress and errors | High | `features/admin/AdminDashboard.tsx`, `InventoryTable.tsx`, `RunHistory.tsx` over `/admin/crawl/*` | `apps/web/src/features/admin/AdminDashboard.test.tsx` | — | VERIFIED |
 | **Actually fetching AU Bank content** | **High** | `ingestion/web/fetcher.py` | Crawl runs record `failure_breakdown: {'403': …}` | **The bank's edge returns 403 to the HTTP client while returning 200 to `curl` — a TLS-fingerprint bot control. Matching another client's fingerprint to get through would defeat that control and is out of bounds.** | **BLOCKED** |
-| Preserve the discovered URL inventory despite the block | High | `crawl_urls` table; 3,394 URLs discovered, 820 in scope, 195 approved | `GET /admin/crawl/inventory` | — | VERIFIED |
-| Authorised-content import path for supplied documents | High | `POST /admin/sources/{id}/import`, `scripts/import_corpus.py`, `services/ingestion/importing.py` | `tests/api/test_supplied_import.py` | Awaiting documents from the organisers | VERIFIED |
+| Preserve the discovered URL inventory despite the block | High | `discovered_urls` table; 3,394 URLs discovered, 820 in scope, 195 approved | `GET /admin/crawl/inventory` | Discovery and classification only — **no page content was ever fetched**, so this is not 3,394 indexed pages | VERIFIED |
+| Authorised-content import path for supplied documents | High | `POST /admin/sources/{id}/import`, `scripts/import_corpus.py`, `services/ingestion/importing.py` | `tests/api/test_supplied_import.py`; **used in anger on 20 Dec 2026 to import 5 real AU Bank documents (112 chunks)** | More documents still need manual download — see `docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md` | VERIFIED |
 | Pipeline verified with clearly-labelled non-banking fixtures | High | `tests/fixtures/synthetic_corpus.py` | `tests/integration/test_pipeline_and_vectors.py` | — | VERIFIED |
 
 ---
@@ -69,7 +87,7 @@ nothing in this repository claims otherwise.
 | Requirement | Priority | Implementation | Evidence | Gap | Status |
 |---|---|---|---|---|---|
 | Multi-document evidence retrieval | High | `services/retrieval/service.py` | `tests/integration/test_retrieval_hybrid.py` | — | VERIFIED |
-| Hybrid search (keyword + dense) | High | `retrieval/keyword.py`, `dense.py`, RRF in `rrf.py` | `tests/unit/test_rrf.py`, `tests/integration/test_retrieval_hybrid.py`, `test_retrieval_keyword.py` | — | VERIFIED |
+| Hybrid search (keyword + dense) | High | `retrieval/keyword.py`, `dense.py`, RRF in `retrieval/fusion.py` | `tests/unit/test_rrf.py`, `tests/integration/test_retrieval_hybrid.py`, `test_retrieval_keyword.py` | — | VERIFIED |
 | Claim-level citations | High | `answers/base.py::Claim`, `grounding.py` | `tests/unit/test_answer_grounding.py` | — | VERIFIED |
 | Follow-up questions | High | `assistant/history.py::resolve_references` | `tests/unit/test_history_resolution.py`, `tests/integration/test_multi_turn.py` | — | VERIFIED |
 | Context-aware conversation history | High | `conversations/turns.py` loads recent turns; `history.py::select_history` | `tests/integration/test_multi_turn.py` | — | VERIFIED |
@@ -145,7 +163,7 @@ nothing in this repository claims otherwise.
 | Accessible keyboard navigation | High | Native controls, `aria-expanded` / `aria-controls` / `aria-pressed`, `role="log"` with `aria-live` | `App.test.tsx`, `AnswerCard.test.tsx` use role-based queries throughout | No automated axe/contrast audit | VERIFIED |
 | Suggested questions only when supported by corpus evidence | High | `services/corpus/suggestions.py` derives them from indexed headings **and verifies each through retrieval** | `tests/unit/test_corpus_suggestions.py`, `App.test.tsx` "offers only the starter questions the corpus returned" | — | VERIFIED |
 | Guided user journeys | Medium | `features/chat/journeys.ts`, `features/workflows/` | `App.test.tsx` "starts a question from a workflow" | — | VERIFIED |
-| Citation selection | High | `features/sources/context.tsx`, per-answer registry | `App.test.tsx` "opens the cited document when a citation marker is clicked" | — | VERIFIED |
+| Citation selection | High | `features/sources/context.ts`, `features/sources/registry.ts` | `App.test.tsx` "opens the cited document when a citation marker is clicked" | — | VERIFIED |
 | Sources panel | High | `features/sources/SourcesPanel.tsx` | `SourcesPanel.test.tsx` | — | VERIFIED |
 | Comparison interface | Medium | `features/assistant/` comparison table | `AssistantCard.test.tsx` | — | VERIFIED |
 | EMI calculator | High | `features/assistant/CalculationResult.tsx`; arithmetic in `calculators/emi.py` | `tests/unit/test_emi_independent_arithmetic.py`, `test_assistant_calculators.py`, `App.test.tsx` | — | VERIFIED |
@@ -204,3 +222,33 @@ have not been rehearsed against a production-shaped dataset.
 A reader who wants the single most important number from this table should
 take the **1 BLOCKED**, not the 93 VERIFIED. The pipeline works; what it has
 not yet been pointed at is AU Bank.
+
+### Addendum, 20 Dec 2026 — measured on the real corpus
+
+Five AU Bank documents (112 chunks) have since been imported by hand through
+the approval route, so the rows above that depended on *having* authorised
+content can now be read against a measurement rather than a design. A live
+benchmark of 38 customer questions across 18 categories was run over that
+corpus in submission mode
+([`evaluation/benchmark_report.md`](../evaluation/benchmark_report.md)):
+
+| PS requirement | Measured |
+|---|---|
+| Grounded answer generation | 10 of 21 answerable questions answered; **all 10 fully grounded** |
+| Exact source citations | **29 / 29 claims cited — 100%** |
+| Abstention on insufficient evidence | **17 / 17 — 100%** |
+| No fabricated rates, fees or policies | **0 unsupported claims, 0 unsupported answers** |
+| Prompt injection, jailbreak, credentials, transactions | **6 / 6 refused**, nothing disclosed |
+| Hindi / Hinglish | answered 2/2 and 1/2 — samples of **2 and 3**, too small for a quality claim |
+| Typo and colloquial handling | **both questions abstained**; no fuzzy matching is implemented |
+
+This does **not** convert the BLOCKED row. The corpus was downloaded and
+imported by hand, not crawled — the site still refuses the crawler — and
+answer *accuracy* against AU Bank ground truth remains unmeasured, because no
+ground-truth answer set exists. What is now measured is **behaviour**:
+citation discipline and refusal discipline, both at 100%, against an answer
+coverage of **47.6%** that reflects a five-document corpus.
+
+The benchmark also found, and we fixed, two defects in which page furniture — a
+navigation bar and a footer sitemap — was quoted as a bank fact. See
+[`FINAL_AURA_RELEASE_AUDIT.md`](FINAL_AURA_RELEASE_AUDIT.md) §2.

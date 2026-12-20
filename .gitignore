@@ -10,6 +10,16 @@ Cook_GPT-main/
 # --- Audit scaffolding --------------------------------------------------------
 .boundary/
 
+# --- Hand-downloaded source documents -----------------------------------------
+# AUra-corpus/ is where AU Bank's published PDFs are saved by a person with a
+# browser, because the crawler is refused by the bank's edge. They are AU
+# Bank's documents, not ours, and they run to ~200 MB — a size that would be
+# committed once by accident and never removed. The copies the product
+# actually uses live in aura/var/supplied/pack-01/, which aura/.gitignore
+# already covers, and the provenance of each one is recorded in
+# aura/docs/MANUAL_CORPUS_IMPORT_CHECKLIST.md rather than in git.
+AUra-corpus/
+
 # --- Secrets ------------------------------------------------------------------
 # Belt and braces: aura/.gitignore already covers these, repeated here so a
 # stray environment file anywhere in the tree cannot be staged by accident.

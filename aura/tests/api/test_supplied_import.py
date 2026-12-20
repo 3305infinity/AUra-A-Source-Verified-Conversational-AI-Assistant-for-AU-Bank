@@ -340,6 +340,79 @@ class TestImportCreatesAVersion:
             )
 
 
+class TestTheJsonBodyCeilingDoesNotApplyHere:
+    """The import route is an upload, and was being measured as if it were JSON.
+
+    `request_context` in `app/main.py` rejects any body over
+    `max_request_bytes` before routing, and exempts the upload routes because
+    they enforce their own, larger `max_upload_bytes`. That exemption listed
+    `POST /documents` only, so the authorised-content path — the one a bank's
+    own PDFs arrive through — inherited the 1 MB JSON ceiling.
+
+    The symptom was a 413 with "Request body is too large." on a 4.3 MB
+    schedule of charges, from a route that would have accepted 25 MB. Nothing
+    caught it because every document imported before then was under 1 MB.
+    """
+
+    @pytest.fixture
+    def tiny_ceiling_settings(self, admin_settings):  # type: ignore[no-untyped-def]
+        # A real ceiling, just a small one, so the test does not have to build
+        # a megabyte to cross it. The upload ceiling stays where it is, which
+        # is the whole point: the two limits are different and the route must
+        # be measured against its own.
+        return admin_settings.model_copy(update={"max_request_bytes": 4096})
+
+    @pytest.fixture
+    def oversized_export(self, tmp_path):  # type: ignore[no-untyped-def]
+        """Comfortably over 4 KB, nowhere near `max_upload_bytes`."""
+        filler = "<p>Service charges are revised with effect from April.</p>" * 400
+        path = tmp_path / "large-fee-schedule.html"
+        path.write_text(
+            "<!doctype html><html><head><title>Schedule of Charges</title></head>"
+            f"<body><main><h1>Schedule of Charges</h1>{filler}"
+            "<p>The debit card annual fee is Rs 199 plus applicable taxes.</p>"
+            "</main></body></html>",
+            encoding="utf-8",
+        )
+        assert path.stat().st_size > 4096
+        return path
+
+    async def test_a_document_over_the_json_ceiling_is_still_imported(
+        self, app_client_factory, auth_headers, tiny_ceiling_settings, oversized_export
+    ):  # type: ignore[no-untyped-def]
+        async with app_client_factory(settings=tiny_ceiling_settings) as client:
+            source_id = await _approved_source(client, auth_headers)
+            files, data = _upload(oversized_export, mime="text/html", delivery_method="html_export")
+            response = await client.post(
+                f"/api/v1/admin/sources/{source_id}/import",
+                headers=auth_headers(ADMIN),
+                files=files,
+                data=data,
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["outcome"] == "versioned"
+
+    async def test_an_oversized_json_body_is_still_refused(
+        self, app_client_factory, auth_headers, tiny_ceiling_settings
+    ):  # type: ignore[no-untyped-def]
+        """The exemption must not have widened into a hole.
+
+        Without this, broadening the match would be indistinguishable from
+        removing the guard.
+        """
+        async with app_client_factory(settings=tiny_ceiling_settings) as client:
+            response = await client.post(
+                "/api/v1/sources",
+                headers=auth_headers(OWNER),
+                json={
+                    "title": "x" * 8192,
+                    "source_type": "web_page",
+                    "canonical_url": ALLOWLISTED_URL,
+                },
+            )
+            assert response.status_code == 413, response.text
+
+
 class TestReimportingDoesNotDuplicate:
     async def test_the_same_file_twice_produces_one_version_and_one_document(
         self, app_client_factory, auth_headers, admin_settings, html_export, db_session

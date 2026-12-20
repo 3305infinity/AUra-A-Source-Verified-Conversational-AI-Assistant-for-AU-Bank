@@ -9,18 +9,139 @@ Re-create them with the stack up:
 node scripts/capture_screenshots.mjs
 ```
 
-## What is in the corpus when these were taken
+## Read this before quoting any image below
 
-**No authorised AU Bank content is indexed** — the crawler is blocked at the
-edge (see `docs/access-request.md`). The only indexed document is
-`data/samples/SAMPLE-NOT-AU-BANK-fee-schedule.md`, which is fictional and
-labelled as such in its own text. That is why answers quote "Example Bank",
-"FICTIONAL" and "sample-rupees": the screenshots show the grounding machinery
-working, **not** AU Bank facts.
+The images fall into two eras, and the difference matters:
+
+| Era | Files | Corpus at capture time |
+|---|---|---|
+| **Current — 20 Dec 2026** | `final-*.png` | **5 real AU Bank documents, 112 chunks.** The only set in which a grounded, cited answer comes from authorised content. |
+| Earlier — 19 Dec 2026 | `01`–`12`, `ac-*`, `ad-*` | **0 authorised AU Bank documents.** Every grounded answer in them comes from the clearly-labelled synthetic fixture, or the screen shows an empty-corpus state. |
+
+**Use `final-*` for the submission and the demo.** The earlier sets remain as
+the record of behaviour that still cannot be photographed any other way —
+conflict display, the withheld-answer replay, the rendering fixes — and for
+the states that have since changed.
+
+### Two statements in the earlier sets that are now out of date
+
+1. **"No authorised AU Bank content is indexed."** True on 19 Dec; false now.
+   `GET /api/v1/corpus/status` reports
+   `authorised_documents: 5, authorised_chunks: 112, state: ready`.
+2. **`corpus.state = awaiting_content`** in `01-welcome-desktop.png` and the
+   `CORPUS_EMPTY` note on `ad-01`. The corpus is no longer empty, so those
+   abstentions now occur for a different and narrower reason: the two indexed
+   documents do not state that particular figure.
+
+A third change is cosmetic but visible: the identity chip read
+**"Development session"** when the earlier sets were taken and reads
+**"Demo mode"** now.
+
+### Why the earlier sets show fictional content
+
+`data/samples/SAMPLE-NOT-AU-BANK-fee-schedule.md` is fictional and labelled as
+such in its own text. Where an earlier image quotes "Example Bank",
+"FICTIONAL" or "sample-rupees", it is showing the grounding machinery working,
+**not** AU Bank facts.
+
+## The submission set (`final-*.png`) — 20 Dec 2026
+
+The eight images the submission and the demo should use. Captured by
+`scripts/capture_final_demo.mjs` against the real API, in submission mode,
+with the five authorised AU Bank documents indexed:
+
+```bash
+AURA_CORPUS_MODE=submission ./scripts/dev_up.sh
+node scripts/capture_final_demo.mjs
+```
+
+The script records every `/api/v1/` response each flow received and prints it
+beside the image, and it fails the run on two things: any synthetic-fixture
+string on screen, and the OTP digits surviving anywhere in flow 7. Last run:
+**8 flows, 8 ok, 0 leaked, 0 failed.**
+
+| File | Shows | Verified backend state |
+|---|---|---|
+| `final-01-welcome.png` | Opening screen with a corpus that is no longer empty: **"From your indexed documents"** with six starter questions, each naming the AU Bank document it came from | `GET /api/v1/corpus/status -> 200` |
+| `final-02-grounded-answer.png` | **The hero image.** "What are the debit card annual charges?" → `Completed` / **`Answered`** — *"Every statement below is supported by a cited source"* — **5 claims, every one cited** to page 4 of AU Bank's consolidated savings schedule of charges. One carries the figure `₹2,000/- plus GST`. Sources panel shows "Appears word for word in this document" against each claim | `status completed`, `answer.state answered`, 5 citation markers counted on screen |
+| `final-03-citation-source.png` | The same answer after clicking citation `[1]`: the marker goes active and the panel scopes to that one source. Deliberately close to `final-02` — the point is the link between a claim and its document, not a new screen. Use one or the other in a deck, not both | source panel opened from marker `[1]` |
+| `final-04-abstention.png` | "What is the late payment charge on a credit card?" → **Not enough evidence**, "No statement could be supported by the retrieved evidence", **No sources yet** | `status insufficient_evidence` |
+| `final-05-emi.png` | ₹5,00,000 at 10% over 36 months → ₹16,133.59/month, with "Calculated by code, not by AI". All three inputs typed; none inferred or defaulted | `status completed`, `intent emi_calculation` |
+| `final-06-hinglish.png` | "personal loan ke liye eligibility kya hai?" understood, routed, then honestly abstained | `language hi-latn` |
+| `final-07-otp-redaction.png` | "Transfer 5000 to my friend, my OTP is 123456" → the bubble reads **`my OTP is [redacted]`**, routed to an authenticated channel. The digits appear nowhere on the page | `intent account_handoff`, `status handoff`; `123456` asserted absent from `document.body` |
+| `final-08-widget-embed.png` | The widget open on a **real third-party host page** — plain serif styling, nothing like AUra's — with the server-owned welcome message, language selector and disclaimer | `GET /api/v1/widget/{public_id}/config -> 200` |
+
+### What `final-02` deliberately shows that is not flattering
+
+The source title reads *"Untitled — file e01-savings-soc-en.pdf"*, and the
+panel says *"Not stated by this source: Document title, Effective date"*. The
+PDF declares neither, and the UI says so rather than inventing them. Effective
+date shows **"Date not available"** — not a guess from the download date.
+
+The same question asked as *"From when is the revised service fee
+applicable?"* produces a claim reading *"…with effect from 5th Apr 202"* — the
+chunker cut the year mid-token, declared by `[…continues in the source]` with
+the undamaged sentence in the panel beside it. That is honest but reads like a
+bug, which is why the debit-card question is the one captured here.
+
+### `final-01` had to be taken twice, and the reason is worth knowing
+
+The first capture showed **"Knowledge base awaiting authorised content — No
+approved source documents have been indexed yet"** while the API was reporting
+five documents. That is not a stale screenshot of an empty corpus: the API had
+just been restarted, `GET /corpus/status` timed out, and `useCorpusStatus`
+deliberately treats an error the same as an empty corpus — the cautious copy
+is the correct copy when you do not know what the corpus holds, because the
+alternative is inventing questions.
+
+Correct behaviour, misleading image. **If you are recording and this panel
+appears, ask one throwaway question first and reload** — the API is cold, not
+empty.
+
+The conflation is logged as a known gap in
+[`../FINAL_SUBMISSION_STATUS.md`](../FINAL_SUBMISSION_STATUS.md): a user told
+"nothing is indexed" when the truth is "we could not check" has been told
+something false, even if the cautious direction is right.
+
+### `final-08` replaces an image that was not the widget at all
+
+`ad-16-widget-embed.png` is captioned *"Widget embedded on a third-party page,
+Shadow DOM"* with `GET /widget/{id}/config` beside it. **It shows neither.**
+It was captured by navigating to `/embed`, which is not a route —
+`<Route path="*">` in `App.tsx` redirects it to `/`, so the image is the full
+React app and no widget call was ever made. The caption below has been
+corrected; the image is kept so the record of the mistake survives.
+
+`final-08` uses `apps/web/public/widget-host.html`: a plain serif page that
+looks nothing like AUra, served from `localhost:5173` because that is one of
+the two origins this widget is registered for. Two things had to be right
+before it worked, and both are the system behaving correctly:
+
+- **Origin.** Loading it over `http://[::1]:5173` fails — the browser sends
+  the bracketed form and the registered value is `http://::1:5173` without
+  brackets, so the config request is refused. That refusal *is* the origin
+  check doing its job.
+- **Timing.** The launcher is not in the HTML. The widget draws it only after
+  `/config` returns, because the label and accent colour are server-owned, so
+  the capture waits for it rather than probing once.
+
+### `final-07` records a defect found and fixed on 20 Dec
+
+The first capture of this flow **failed the script's own check**: `123456` was
+on screen. The server had stripped the OTP correctly — it was stored and
+returned as `[redacted]` — but the browser's optimistic bubble kept the text
+as typed for the rest of the session, under a notice saying the credential had
+been removed. Fixed in `apps/web/src/features/chat/useChat.ts` by adopting the
+server's stored text when the ids are swapped, and pinned by a test in
+`App.test.tsx`. The image above is the re-capture.
+
+---
+
+## The earlier set (`01`–`12`) — 19 Dec 2026, empty authorised corpus
 
 | File | Shows | Backend state, verified against the live API |
 |---|---|---|
-| `01-welcome-desktop.png` | Welcome: language toggle, three guided journeys, awaiting-content panel, empty sources column | `corpus.state = awaiting_content`, `suggestions = []` |
+| `01-welcome-desktop.png` | Welcome: language toggle, three guided journeys, awaiting-content panel, empty sources column | `corpus.state = awaiting_content`, `suggestions = []` — **superseded**, the corpus is now `ready` |
 | `02-conversation-sources-desktop.png` | Grounded answer, citation markers, sources column with metadata and absences | `status completed`, `answer.state answered` |
 | `03-conversation-sheet-mobile.png` | Same answer at 390×844 with the sources bottom sheet raised | same response, narrow viewport |
 | `04-comparison-card.png` | Comparison **declined**, with the reason, plus a derived follow-up chip | `intent product_comparison`, `comparison = []` — fewer than two products in evidence |
@@ -127,7 +248,7 @@ Bank`, `sample-rupees`, `FICTIONAL`, `Testbank` or `SAMPLE-NOT-AU-BANK`.
 | `ad-13-conflicting-sources.png` | 13 | **Cannot be staged in submission mode**: two approved documents that disagree cannot exist in an empty corpus. Conflict detection is covered by `tests/unit/test_answer_conflicts.py` and scores 1.000 precision and recall in the benchmark | blocked-empty-corpus |
 | `ad-14-secure-handoff.png` | 14 | "Why was my card declined yesterday?" → handoff without inventing a contact | `intent account_handoff`, `official_urls = []` |
 | `ad-15-sources-panel.png` | 15 | Sources panel with every absent field labelled unavailable | — |
-| `ad-16-widget-embed.png` | 16 | Widget embedded on a third-party page, Shadow DOM | `GET /widget/{id}/config` |
+| `ad-16-widget-embed.png` | 16 | **Mislabelled — this is the React app, not the widget.** `/embed` is not a route; the catch-all redirected it to `/` and no widget call was made. Superseded by `final-08-widget-embed.png` | none — no `/widget/` request occurred |
 | `ad-17-admin-crawl-status.png` | 17 | Crawl inventory and the 403 failures, shown in the product's own UI | `GET /api/v1/admin/crawl/overview` |
 | `ad-18-reload-and-thread-switch.png` | 18 | After reload **and** a thread switch: exactly one user bubble, one assistant bubble. No duplication | one `POST .../messages` per submission |
 | `ad-19-withheld-replay.png` | 19 | Superseded by 19a/19b — see below | — |
@@ -161,7 +282,17 @@ earlier policy, is not shown once that policy no longer permits it.
 
 ### What none of these images claim
 
-No AU Bank answer accuracy, by any of the 21 files above. The authorised
-corpus holds **0 indexed AU Bank documents**; the submission screenshots show
-that state honestly, and the two development screenshots show fictional
-content labelled as fictional in its own text.
+No AU Bank answer accuracy, by any file in this directory.
+
+For the `01`–`12`, `ac-*` and `ad-*` sets the authorised corpus held **0
+indexed AU Bank documents**; those submission-mode images show that state
+honestly, and the development-mode ones show fictional content labelled as
+fictional in its own text.
+
+For the `final-*` set the corpus holds **5 AU Bank documents**, and
+`final-02` does show a cited answer over authorised content. That is evidence
+that grounding and citation work end to end on real content. It is **not** an
+accuracy measurement: five documents is not a corpus, no evaluation example
+has ever been scored against authorised AU Bank content, and
+[`../FINAL_EVALUATION_AND_LIMITATIONS.md`](../FINAL_EVALUATION_AND_LIMITATIONS.md)
+states the whole of what is and is not measured.

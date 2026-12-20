@@ -369,7 +369,18 @@ export function useChat(language: Language): UseChatResult {
         setMessages((current) =>
           current.map((message) => {
             if (message.id === userPlaceholderId && message.role === 'user') {
-              return { ...message, id: turn.user_message.id }
+              return {
+                ...message,
+                id: turn.user_message.id,
+                // Adopt the server's stored text, not the text that was typed.
+                // When a message contains a credential the server strips it
+                // before storing — "my OTP is [redacted]" — and until this
+                // line the optimistic bubble kept the raw OTP on screen for
+                // the rest of the session, contradicting the notice sitting
+                // directly beneath it. A reload already showed the redacted
+                // form, so the two views disagreed as well.
+                text: turn.user_message.content,
+              }
             }
             if (message.id === placeholderId && message.role === 'assistant') {
               return {

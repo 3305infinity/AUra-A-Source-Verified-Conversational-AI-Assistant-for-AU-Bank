@@ -72,9 +72,9 @@ perfectly and be useless — and one of them **caught a real defect**, V-9 below
   `199 rupees` / `5000` survived in the same passage. Both halves must hold for
   the case to pass.
 
-### Tier 2 — INTEGRATION: 187 / 187 passed
+### Tier 2 — INTEGRATION: 340 / 340 passed
 
-`pytest tests/security/` — 187 passed, 0 skipped, 0 failed.
+`pytest tests/security/` — 340 passed, 0 skipped, 0 failed (4m 44s).
 
 Of those, **23 are database-backed** (`pytest tests/security/ -m db` → 23
 passed) and run against a live PostgreSQL instance through the real repository

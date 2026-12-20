@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.answers.providers.extractive import _is_structural_markdown, _sentences
+from app.services.answers.providers.extractive import _is_structure, _sentences
 from app.services.ingestion.chunking import ChunkingConfig, _apply_overlap, _overlap_tail
 
 
@@ -42,7 +42,7 @@ class TestStructuralMarkdownIsNotAClaim:
         ],
     )
     def test_structure_is_excluded(self, line: str) -> None:
-        assert _is_structural_markdown(line)
+        assert _is_structure(line)
 
     def test_headings_do_not_reach_the_claim_candidates(self) -> None:
         passage = (
@@ -73,7 +73,7 @@ class TestContentIsNotMistakenForStructure:
         ],
     )
     def test_content_survives(self, line: str) -> None:
-        assert not _is_structural_markdown(line)
+        assert not _is_structure(line)
 
     def test_currency_and_numbers_are_preserved_through_selection(self) -> None:
         passage = "| Replacement card, Example Classic | 77 sample-rupees | 7 days |"

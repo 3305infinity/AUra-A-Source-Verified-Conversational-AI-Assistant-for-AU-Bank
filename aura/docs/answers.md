@@ -261,6 +261,39 @@ What it gives up is fluency. It will not combine two passages into one
 sentence, resolve a pronoun, or phrase an answer conversationally. A three-part
 question gets three quoted sentences rather than a paragraph.
 
+### Not every line in a document is a statement
+
+Quoting is only safe if what gets quoted is something the document *asserts*.
+A web page saved to PDF keeps its navigation bar, tab strip and table of
+contents, and after extraction those arrive as ordinary lines of text.
+
+Asked "What savings accounts do you offer?", the assistant once answered
+
+> Savings Account Current Account NRI Accounts Debit Card Trade Finance and
+> Services Loan
+
+citing page 1 of a real AU Bank schedule of charges. That line is the site's
+navigation menu. It was not a retrieval failure and not a scoring accident: of
+the ten passages retrieved it was the single best lexical match, being the only
+line containing both `savings` and the plural `accounts`.
+
+Four defences were already in place and each missed it for a different reason —
+the ingestion chrome stripper works by frequency and this menu appears once in
+one document; the 25-character floor treats short lines as headings and a menu
+is long; the Markdown structure filter matches syntax and this text has none;
+the relevance guard counts shared words and the menu wins on words.
+
+So `answers/furniture.py` judges a line by *shape* instead: a run of labels —
+every word capitalised or a function word, no figure, no sentence punctuation —
+is a menu, heading or contents entry, and cannot become a claim. Any line
+containing a number is left alone, so this can never remove a fee from an
+answer, and scripts without letter case (Devanagari and the other Indic
+documents) are exempt because the test cannot read them.
+
+The effect is one-directional: strictly more abstention than before. It is also
+provider-specific — it lives in the extractive provider, so a future
+paraphrasing provider would not inherit it.
+
 ## Grounding verification
 
 Three rules, in order of how much they matter:
