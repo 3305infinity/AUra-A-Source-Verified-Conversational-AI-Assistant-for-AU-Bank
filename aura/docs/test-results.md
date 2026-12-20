@@ -17,10 +17,10 @@ is estimated, extrapolated or carried over from an earlier run.
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend (unit, integration, API, contract, security) | `pytest -q -p no:randomly` | **2,625 passed, 2 skipped** — 25 min 50 s |
+| Backend (unit, integration, API, contract, security) | `pytest -q -p no:randomly` | **2,649 passed, 2 skipped** — 22 min 37 s |
 | Frontend | `cd apps/web && npx vitest run` | **341 passed**, 22 files — 35 s |
 | Widget (incl. Playwright against a real browser) | `cd packages/widget && npm test` | **128 passed**, 6 files — 35 s |
-| **Total** | | **3,094 passed, 2 skipped, 0 failed** |
+| **Total** | | **3,118 passed, 2 skipped, 0 failed** |
 
 The two skips are deliberate and self-describing: both are guards that skip
 when an optional extra *is* installed, because the code path they cover is
@@ -37,7 +37,7 @@ SKIPPED [1] tests/unit/test_extractors.py:240: the 'media' extra is installed; t
 |---|---|---|
 | Backend lint | `ruff check .` | **clean** |
 | Backend format | `ruff format --check .` | **clean** (347 files) |
-| Backend types | `mypy apps/api/app` | **clean** (194 source files) |
+| Backend types | `mypy apps/api/app` | **clean** (195 source files) |
 | Frontend types | `cd apps/web && npx tsc --noEmit` | **clean** |
 | Frontend lint | `cd apps/web && npx eslint src` | **clean** |
 | Frontend build | `cd apps/web && npm run build` | **success**, 1,981 modules, 24.3 s |

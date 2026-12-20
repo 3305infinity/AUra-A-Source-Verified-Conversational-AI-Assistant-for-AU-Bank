@@ -268,7 +268,7 @@ visible at a glance. Plus `11-widget-integration.png` for the embed snippet.
 
 | Built and tested | Not claimed |
 |---|---|
-| 2,625 backend · 341 frontend · 128 widget tests passing | AU Bank answer accuracy — **not established** |
+| 2,649 backend · 341 frontend · 128 widget tests passing | AU Bank answer accuracy — **not established** |
 | Ingestion, retrieval, grounding, abstention, conflicts, calculators, multilingual, widget, admin plane | Bedrock answer quality — **never invoked** |
 | Local load figures, measured on one laptop | Production capacity — **not measured** |
 | AWS architecture, deploy scripts, cost model | **Designed for the Finale, not deployed.** No AWS resource exists |

@@ -103,7 +103,7 @@ populated corpus empty. The welcome screen now distinguishes **loading**,
 
 | Suite | Result |
 |---|---|
-| Backend (`pytest`) | **2,625 passed, 2 skipped, 0 failed, 0 errors** — 25m 50s |
+| Backend (`pytest`) | **2,649 passed, 2 skipped, 0 failed, 0 errors** — 22m 37s |
 | Frontend (`vitest`) | **341 passed**, 22 files |
 | Widget (`vitest`) | **128 passed**, 6 files |
 | `tsc -b`, `eslint`, `ruff check` | clean |
@@ -263,7 +263,7 @@ which is correct — but the film must not imply every citation carries a date.
 - Widget embeds via one script tag, shadow-DOM isolated, **zero runtime
   dependencies, zero React references in the bundle**, no credentials in the
   browser.
-- Backend 2,625 / frontend 341 / widget 128 tests passing, zero failures.
+- Backend 2,649 / frontend 341 / widget 128 tests passing, zero failures.
 - Voice **input** runs locally; nothing goes to a third-party speech service.
 
 ## 7. Must NOT be claimed

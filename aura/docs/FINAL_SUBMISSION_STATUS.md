@@ -334,11 +334,11 @@ responses behind an image, instead of trusting the image.
 
 | Suite | Result |
 |---|---|
-| Backend `pytest -q`, final | **2,625 passed, 2 skipped, 0 failed, 0 errors** (25m 50s). |
+| Backend `pytest -q`, final | **2,649 passed, 2 skipped, 0 failed, 0 errors** (22m 37s). |
 | The setup errors, resolved | Earlier runs reported 1–6 setup errors. The hypothesis — contention, not code — was tested by re-running the suite with **no competing database load**: **zero errors, three times running**. Every one of those errors was an `asyncpg` connection timeout in a fixture while screenshot captures and corpus imports hit the same Postgres container; none was ever an assertion. The suite is clean and the earlier ambiguity is withdrawn. |
 | Frontend `vitest run` | **341 passed**, 22 files |
 | Widget `vitest run` | **128 passed**, 6 files |
-| Security `pytest tests/security/` | **340 tests** (inside the 2,625) |
+| Security `pytest tests/security/` | **340 tests** (inside the 2,649) |
 | Adversarial control tier | **23/23** |
 | `tsc -b` / `eslint .` | clean |
 | `ruff check` | All checks passed |

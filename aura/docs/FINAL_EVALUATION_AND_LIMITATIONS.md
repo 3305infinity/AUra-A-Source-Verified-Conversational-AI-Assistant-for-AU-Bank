@@ -16,7 +16,7 @@ anywhere in this document.
 
 | Suite | Command | Result | When |
 |---|---|---|---|
-| Backend | `.venv/Scripts/python.exe -m pytest -q` | **2,625 passed, 2 skipped, 0 failed, 0 errors** (20m 34s) | 20 Dec 2026, final |
+| Backend | `.venv/Scripts/python.exe -m pytest -q` | **2,649 passed, 2 skipped, 0 failed, 0 errors** (22m 37s) | 20 Dec 2026, final |
 | Backend, earlier runs | same | see the run history below | 20 Dec 2026 |
 | Frontend | `npx vitest run` in `apps/web` | **341 passed, 22 files, 0 failed** | 20 Dec 2026 |
 | Widget | `npx vitest run` in `packages/widget` | **128 passed, 4 files, 0 failed** | 20 Dec 2026 |
@@ -30,9 +30,9 @@ anywhere in this document.
 The 2 skipped backend tests are skipped by their own conditions, not by
 configuration; they are not counted as passes anywhere.
 
-**The suite total is 2,625, with zero errors** -- see
+**The suite total is 2,649, with zero errors** -- see
 [`test-results.md`](test-results.md), which is authoritative for current
-figures. Seven full runs were made on 20 Dec. The history is recorded in full below rather than reduced to the best
+figures. Eight full runs were made on 20 Dec. The history is recorded in full below rather than reduced to the best
 result, because the earlier runs were used at the time to argue that the suite
 was flaky, and that argument turned out to be wrong.
 
@@ -44,7 +44,8 @@ was flaky, and that argument turned out to be wrong.
 | 4 | Idle machine, pre-fix baseline | 2,417 passed, 2 skipped | **0** |
 | 5 | After the furniture + footer fixes | 2,451 passed, 2 skipped | **0** |
 | 6 | After the stopword fix | 2,477 passed, 2 skipped | **0** |
-| 7 | **Current, after the curated-answer removal and the temporal-scope fix** | **2,625 passed, 2 skipped** | **0** |
+| 7 | After the curated-answer removal | 2,625 passed, 2 skipped | **0** |
+| 8 | **Current, after the temporal-scope fix (+24 tests)** | **2,649 passed, 2 skipped** | **0** |
 
 Every error in runs 2 and 3 was `ERROR at setup` in a database fixture, never
 an assertion. The hypothesis at the time was contention: each of those runs
@@ -58,9 +59,9 @@ not the code. Runs 1–3 are kept here as a record of what the command actually
 printed at the time.
 
 The arithmetic across the clean runs: 2,417 → 2,451 (+34 page-furniture tests)
-→ 2,477 (+26 stopword-parity tests) → 2,625.
+→ 2,477 (+26 stopword-parity tests) → 2,625 → 2,649 (+24 temporal-scope tests).
 
-The 2,625 includes **340 security tests** (`pytest tests/security/`), which run
+The 2,649 includes **340 security tests** (`pytest tests/security/`), which run
 against a live PostgreSQL instance through the real repository layer rather
 than against mocks.
 

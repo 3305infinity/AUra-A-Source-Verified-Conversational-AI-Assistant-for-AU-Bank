@@ -37,7 +37,7 @@ out of the film until they are.
 | 18 | "Ships no credentials to the browser" | Secret values absent from `apps/web/dist/assets/*.js`; only `VITE_CLERK_PUBLISHABLE_KEY` is baked in, which is publishable by design | Verified |
 | 19 | "Keyword and vector search combined" | Hybrid retrieval fused with Reciprocal Rank Fusion — `retrieval/keyword.py`, `retrieval/dense.py`, `retrieval/fusion.py` | Verified |
 | 20 | "Approval control and versioning" | `ingestion/versioning.py`, admin approval routes, supersession enforced at read time | Verified |
-| 21 | "A test suite in the thousands" | Backend **2,625 passed / 2 skipped / 0 failed / 0 errors**; frontend 341; widget 128 | **Verified** — final run, 20 Dec 2026 |
+| 21 | "A test suite in the thousands" | Backend **2,649 passed / 2 skipped / 0 failed / 0 errors**; frontend 341; widget 128 | **Verified** — final run, 20 Dec 2026 |
 
 ### Note A — citation metadata is incomplete
 
