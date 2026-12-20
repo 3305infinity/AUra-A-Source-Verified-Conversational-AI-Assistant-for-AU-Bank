@@ -53,3 +53,7 @@ var/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Pitch-film render output: ~650 MB of generated audio, frames and encodes.
+# The sources that produce it are tracked; the output is not.
+video/
