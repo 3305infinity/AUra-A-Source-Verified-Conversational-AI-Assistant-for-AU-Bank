@@ -16,27 +16,51 @@ from __future__ import annotations
 import json
 
 import pytest
-import structlog
 
 from app.core.config import Settings
+from app.services.ingestion.web import fetcher as fetcher_module
 from app.services.ingestion.web.fetcher import WebFetcher, parse_extra_headers
 
 
+class _RecordingLogger:
+    """A stand-in for the module logger that keeps what it was told.
+
+    Swapping the module's logger rather than reconfiguring structlog is
+    deliberate. `configure_logging()` sets `cache_logger_on_first_use=True`
+    and this module binds its logger at import, so a later
+    `structlog.configure(...)` does not reach it: whichever test ran first
+    decides the processor chain. This fixture used to do exactly that, and in
+    a full-suite run it captured nothing at all -- which left
+    `assert "sk-live-do-not-log-me" not in rendered` passing against an empty
+    list. A leak test that cannot see the log does not test anything, so the
+    capture here does not depend on global state.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[dict] = []
+
+    def _record(self, level: str, event: str, **kwargs: object) -> None:
+        self.entries.append({"level": level, "event": event, **kwargs})
+
+    def debug(self, event: str, **kwargs: object) -> None:
+        self._record("debug", event, **kwargs)
+
+    def info(self, event: str, **kwargs: object) -> None:
+        self._record("info", event, **kwargs)
+
+    def warning(self, event: str, **kwargs: object) -> None:
+        self._record("warning", event, **kwargs)
+
+    def error(self, event: str, **kwargs: object) -> None:
+        self._record("error", event, **kwargs)
+
+
 @pytest.fixture
-def captured_logs():
-    """Everything structlog emits during the test, as dicts."""
-    entries: list[dict] = []
-
-    def sink(_logger, _name, event_dict):
-        entries.append(dict(event_dict))
-        raise structlog.DropEvent
-
-    original = structlog.get_config()["processors"]
-    structlog.configure(processors=[sink])
-    try:
-        yield entries
-    finally:
-        structlog.configure(processors=original)
+def captured_logs(monkeypatch):
+    """Everything the fetcher module logs during the test, as dicts."""
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(fetcher_module, "logger", recorder)
+    return recorder.entries
 
 
 class TestParsing:
@@ -76,12 +100,17 @@ class TestNoSecretsInLogs:
         """Only key names reach the log; values are the reason this is a secret."""
         parse_extra_headers('{"X-AU-Sandbox-Token": "sk-live-do-not-log-me"}')
         rendered = json.dumps(captured_logs)
-        assert "sk-live-do-not-log-me" not in rendered
+        # Proof that the capture works, so the absence below means absence
+        # from a log that was written, not absence of a log.
+        assert captured_logs, "nothing was captured; the leak assertion would be vacuous"
         assert "X-AU-Sandbox-Token" in rendered
+        assert "sk-live-do-not-log-me" not in rendered
 
     def test_a_rejected_header_does_not_leak_its_value_either(self, captured_logs):
         parse_extra_headers('{"Cookie": "session=super-secret"}')
         rendered = json.dumps(captured_logs)
+        assert captured_logs, "nothing was captured; the leak assertion would be vacuous"
+        assert "crawl.extra_headers.rejected" in rendered
         assert "super-secret" not in rendered
         assert "session" not in rendered
 
