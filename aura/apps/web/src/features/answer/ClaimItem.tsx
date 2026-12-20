@@ -70,22 +70,30 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
               />
             )}
             {claim.continues_from_source && (
+              /* An ellipsis, not a sentence. This used to read "[the source
+                 sentence starts earlier…]" in full, which on an answer whose
+                 every claim spans a chunk boundary put a line of English
+                 bracket-text above and below each one and buried the actual
+                 banking content. The fact is unchanged and still reaches a
+                 screen reader and the tooltip; it just stops shouting. */
               <span
-                className="mr-1 whitespace-nowrap text-[0.75rem] font-medium text-ink-subtle"
+                className="mr-1 text-[0.75rem] font-medium text-ink-subtle"
                 data-testid="claim-continues-from"
                 title="The quoted sentence spans a chunk boundary; its beginning is not in the retrieved text."
               >
-                [the source sentence starts earlier…]
+                <span aria-hidden="true">…</span>
+                <span className="sr-only">The source sentence starts earlier.</span>
               </span>
             )}
             <ClaimText text={claim.text} />
             {claim.continues_in_source && (
               <span
-                className="ml-1 whitespace-nowrap text-[0.75rem] font-medium text-ink-subtle"
+                className="ml-1 text-[0.75rem] font-medium text-ink-subtle"
                 data-testid="claim-continues"
                 title="The quoted sentence spans a chunk boundary; only the retrieved part is shown."
               >
-                […continues in the source]
+                <span aria-hidden="true">…</span>
+                <span className="sr-only">The sentence continues in the source.</span>
               </span>
             )}
           </div>

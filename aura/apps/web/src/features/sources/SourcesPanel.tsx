@@ -258,10 +258,6 @@ function SourceDetail({ entry }: { entry: SourceEntry }) {
             </li>
           ))}
         </ul>
-        <p className="mt-2 text-[0.6875rem] leading-4 text-ink-subtle">
-          The chat API returns citation details, not the document&rsquo;s own text. Open the
-          source above to read it in full.
-        </p>
       </div>
     </article>
   )

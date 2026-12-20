@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { FollowUpSuggestions } from '@/features/assistant/FollowUpSuggestions'
-import { followUpsFor, type FollowUp } from '@/features/assistant/followUps'
-import type { AssistantResponse } from '@/lib/api/assistantTypes'
+import { followUpsFor } from '@/features/assistant/followUps'
 import { SourceSelectionContext } from '@/features/sources/context'
 import { collectSources } from '@/features/sources/registry'
 import type { CalculationInputsWrite } from '@/lib/api/assistantTypes'
 import type { Strings } from '@/lib/i18n'
 
 import { suppliedInputsFor } from './calculationFollowUp'
-import { followUpAfter } from './examples'
 import { AssistantBubble, UserBubble } from './MessageBubble'
 import { isAssistantMessage, type AssistantMessage, type ChatMessage } from './types'
 
@@ -43,43 +41,6 @@ const FOLLOW_THRESHOLD_PX = 160
  * following state is tracked by a scroll listener and remembered, rather than
  * recomputed at the moment it has already gone stale.
  */
-/**
- * Offer an example conversation's follow-up after its own first answer.
- *
- * The welcome screen's examples are two-turn demonstrations, and the second
- * turn has to come from somewhere. It cannot come from `followUpsFor`, which
- * only reconstructs suggestions out of fields the response carries -- the
- * follow-up is written alongside the question, not derived from the answer.
- *
- * It is matched on the question that was asked, so it appears exactly once,
- * under the answer to that question. It is offered whatever the answer said:
- * after an abstention, "is a minimum balance required as well?" is precisely
- * what a reader is left wondering, and a demonstration that hides its second
- * turn when the first one abstains is a demonstration arranged to flatter.
- *
- * Nothing is suggested twice: a derived follow-up with the same text wins,
- * because it carries the origin the response justified it with.
- */
-function withExampleFollowUp(
-  question: string | null | undefined,
-  response: AssistantResponse | null,
-  derived: FollowUp[],
-): FollowUp[] {
-  if (!response) return derived
-  const example = followUpAfter(question)
-  if (!example) return derived
-
-  const already = derived.some(
-    (followUp) => followUp.question.trim().toLowerCase() === example.followUp.toLowerCase(),
-  )
-  if (already) return derived
-
-  return [
-    { question: example.followUp, origin: 'Next question in this example', language: example.language },
-    ...derived,
-  ]
-}
-
 export function MessageList({
   messages,
   strings,
@@ -185,11 +146,7 @@ export function MessageList({
               />
               {onAsk && message.id === lastAssistantId && (
                 <FollowUpSuggestions
-                  followUps={withExampleFollowUp(
-                    message.question,
-                    message.response,
-                    followUpsFor(message.response),
-                  )}
+                  followUps={followUpsFor(message.response)}
                   onAsk={onAsk}
                   disabled={isSending}
                   label={strings.followUpsLabel}

@@ -86,6 +86,18 @@ export function AssistantCard({
   // field, and they can legitimately differ (`completed` + `partial`). Compare
   // the rendered labels rather than the raw values, so only an actual visual
   // duplicate is suppressed.
+  // "General question — general banking question" is the label explaining
+  // itself. When every word of the label already appears in the reason, the
+  // reason is a restatement and is not worth a line on every answer.
+  const words = (text: string) =>
+    new Set(text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean))
+  const routeReasonAddsSomething = (() => {
+    const reason = response.route_reason
+    if (!reason) return false
+    const inReason = words(reason)
+    return [...words(intentLabel(response.intent))].some((word) => !inReason.has(word))
+  })()
+
   const statusDuplicatesAnswerState =
     response.answer !== null &&
     answerPresentation(response.answer.state).label === presentation.label
@@ -106,7 +118,11 @@ export function AssistantCard({
         <span className="inline-flex items-center gap-1 text-[0.6875rem] text-ink-subtle">
           <Route className="h-3 w-3" aria-hidden="true" />
           {intentLabel(response.intent)}
-          {response.route_reason && ` — ${response.route_reason}`}
+          {/* The router's reason is often a restatement of the label it
+              produced -- "General question - general banking question" -- and
+              a reason that only repeats the thing it is explaining is noise
+              on every single answer. Shown only when it adds a word. */}
+          {routeReasonAddsSomething && ` — ${response.route_reason}`}
         </span>
       </div>
 

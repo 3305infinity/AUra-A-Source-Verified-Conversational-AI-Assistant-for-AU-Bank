@@ -396,7 +396,7 @@ describe('AnswerCard', () => {
       render(<AnswerCard response={makeAnswerResponse()} requestedLanguage="en" />)
 
       expect(screen.getByText('Limitations')).toBeInTheDocument()
-      expect(screen.getByText(/uncalibrated structural defaults/)).toBeInTheDocument()
+      expect(screen.getByText(/attach conditions to this figure/)).toBeInTheDocument()
     })
 
     it('warns that retrieval scores are uncalibrated', async () => {

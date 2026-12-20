@@ -2,6 +2,7 @@ import { Info } from 'lucide-react'
 
 import { bcp47 } from '@/lib/bcp47'
 import type { Language } from '@/lib/api/types'
+import { partitionLimitations } from './diagnostics'
 
 /**
  * Caveats the backend attached to this answer.
@@ -27,15 +28,28 @@ export function LimitationsNote({
   limitations: string[]
   language?: Language
 }) {
-  if (limitations.length === 0) return null
+  // Notes about threshold calibration and absent metadata columns are for
+  // whoever runs AUra, and they arrive on nearly every answer. The reader
+  // keeps everything else, including anything this does not recognise.
+  const { shown, diagnostic } = partitionLimitations(limitations)
+  if (shown.length === 0) {
+    // Held, not displayed, and not discarded: an integrator debugging a
+    // deployment can still read them off the element.
+    return diagnostic.length > 0 ? (
+      <span hidden data-aura-diagnostics={JSON.stringify(diagnostic)} />
+    ) : null
+  }
 
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-hairline bg-surface-sunken px-3 py-2.5">
+    <div
+      className="flex items-start gap-2 rounded-lg border border-hairline bg-surface-sunken px-3 py-2.5"
+      data-aura-diagnostics={diagnostic.length > 0 ? JSON.stringify(diagnostic) : undefined}
+    >
       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden="true" />
       <div className="min-w-0">
         <p className="text-xs font-medium text-ink-muted">Limitations</p>
         <ul className="mt-1 space-y-1" lang={language ? bcp47(language) : undefined}>
-          {limitations.map((limitation) => (
+          {shown.map((limitation) => (
             <li key={limitation} className="text-xs leading-5 text-ink-muted">
               {limitation}
             </li>

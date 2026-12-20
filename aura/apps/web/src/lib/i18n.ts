@@ -52,8 +52,6 @@ export interface Strings {
    */
   awaitingContentBody: string
   /** Caption above verified chips, naming where they came from. */
-  examplesLabel: string
-  examplesStart: string
   sourcesLabel: string
   viewSource: string
   you: string
@@ -156,8 +154,6 @@ const en: Strings = {
   statusUnavailableTitle: 'Could not check the knowledge base',
   statusUnavailableBody:
     'The corpus status request did not come back, so this screen cannot say what is indexed. It may simply be starting up. Ask a question — the answer itself is unaffected, and it will cite a source or tell you the evidence is missing.',
-  examplesLabel: 'Try an example',
-  examplesStart: 'Start this conversation',
   sourcesLabel: 'Sources',
   viewSource: 'View source',
   you: 'You',
@@ -245,8 +241,6 @@ const hi: Strings = {
   statusUnavailableTitle: 'ज्ञान-भंडार की स्थिति जाँची नहीं जा सकी',
   statusUnavailableBody:
     'कॉर्पस स्थिति का अनुरोध वापस नहीं आया, इसलिए यह स्क्रीन नहीं बता सकती कि क्या अनुक्रमित है। संभव है कि सिस्टम अभी शुरू हो रहा हो। प्रश्न पूछें — उत्तर पर इसका कोई असर नहीं पड़ता; वह या तो स्रोत बताएगा या कहेगा कि प्रमाण उपलब्ध नहीं है।',
-  examplesLabel: 'एक उदाहरण आज़माएँ',
-  examplesStart: 'यह बातचीत शुरू करें',
   sourcesLabel: 'स्रोत',
   viewSource: 'स्रोत देखें',
   you: 'आप',
@@ -334,8 +328,6 @@ const hinglish: Strings = {
   statusUnavailableTitle: 'Knowledge base ka status check nahi ho paaya',
   statusUnavailableBody:
     'Corpus status ka request wapas nahi aaya, isliye ye screen nahi bata sakti ki kya indexed hai. Ho sakta hai system abhi start ho raha ho. Question poochhein — answer par koi farq nahi padta; wo ya to source batayega ya kahega ki evidence nahi hai.',
-  examplesLabel: 'Ek example try karein',
-  examplesStart: 'Yeh baatcheet shuru karein',
   sourcesLabel: 'Sources',
   viewSource: 'Source dekhein',
   you: 'Aap',

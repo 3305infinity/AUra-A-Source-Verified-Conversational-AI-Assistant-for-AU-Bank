@@ -277,23 +277,34 @@ describe('App', () => {
       }
     })
 
-    it('sends an example conversation verbatim, in its own language', async () => {
+    it('offers no pre-written questions before the user asks one', async () => {
+      mockConversationApi()
+      renderApp()
+      await waitForReady()
+
+      // The welcome screen used to put three hard-coded conversations on
+      // screen. It does not any more: nothing is asked until the reader asks
+      // it, and a starter list is a list of questions the corpus may not be
+      // able to answer.
+      const main = within(screen.getByRole('main'))
+      expect(main.queryByText(/बचत खाते पर कौन-कौन से सर्विस चार्ज/)).not.toBeInTheDocument()
+      expect(main.queryByText(/FD par interest kaise/)).not.toBeInTheDocument()
+      expect(main.queryByText(/Start this conversation/)).not.toBeInTheDocument()
+    })
+
+    it('sends what the user typed, verbatim', async () => {
       const user = userEvent.setup()
       const api = mockConversationApi({ answers: [makeAssistantResponse()] })
 
       renderApp()
       await waitForReady()
 
-      const main = within(screen.getByRole('main'))
-      const hindi = 'बचत खाते पर कौन-कौन से सर्विस चार्ज लगते हैं?'
-      await waitFor(() => expect(main.getByText(hindi)).toBeInTheDocument())
-      await user.click(main.getByText(hindi))
+      const question = 'What are the charges for a debit card?'
+      await user.type(screen.getByRole('textbox'), question)
+      await user.keyboard('{Enter}')
 
       await waitFor(() => expect(submissions(api)).toHaveLength(1))
-      // Verbatim, and asked in Hindi rather than in whatever the interface
-      // happened to be set to when it was clicked.
-      expect(submissions(api)[0]!.body?.question).toBe(hindi)
-      expect(submissions(api)[0]!.body?.language).toBe('hi')
+      expect(submissions(api)[0]!.body?.question).toBe(question)
     })
   })
 

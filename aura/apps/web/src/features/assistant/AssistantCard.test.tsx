@@ -288,8 +288,11 @@ describe('AssistantCard', () => {
   })
 
   describe('notes', () => {
+    // Customer-facing on purpose: an internal note is held back by
+    // `LimitationsNote`, and these tests are about notes not being printed
+    // twice, not about which notes are internal.
     const LIMITATION =
-      'Evidence sufficiency thresholds are uncalibrated structural defaults.'
+      'The cited documents attach conditions to this figure that the wording above does not state.'
 
     it('does not repeat a note the answer card already printed as a limitation', () => {
       // The backend copies `answer.limitations` into `notes` for every

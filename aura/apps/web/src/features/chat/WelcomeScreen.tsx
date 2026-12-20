@@ -1,5 +1,4 @@
 import {
-  ArrowRight,
   Calculator,
   ExternalLink,
   FileSearch,
@@ -17,7 +16,6 @@ import { cn } from '@/lib/cn'
 import type { Language } from '@/lib/api/types'
 import { LANGUAGES, type Strings } from '@/lib/i18n'
 
-import { EXAMPLE_CONVERSATIONS } from './examples'
 import { JOURNEYS, type Journey } from './journeys'
 import { useCorpusStatus } from './useCorpusStatus'
 
@@ -145,60 +143,6 @@ export function WelcomeScreen({
           })}
         </div>
       )}
-
-      {/* --- example conversations --------------------------------------
-          Three real questions in three languages. Each is submitted through
-          the same send path the composer uses, with its own language, so what
-          appears is whatever the backend returned -- an abstention included.
-          Nothing here carries an answer. */}
-      <div className="mt-8 w-full">
-        <p className="mb-3 text-xs font-medium uppercase tracking-wide text-ink-subtle">
-          {strings.examplesLabel}
-        </p>
-        <ul className="grid gap-3 sm:grid-cols-2">
-          {EXAMPLE_CONVERSATIONS.map((example) => (
-            <li key={example.id} className={example.primary ? 'sm:col-span-2' : undefined}>
-              <button
-                type="button"
-                lang={example.language === 'hi' ? 'hi' : 'en'}
-                onClick={() => onPick(example.question, example.language)}
-                className={cn(
-                  'group flex h-full w-full flex-col items-start gap-1.5 rounded-xl border text-left transition-colors',
-                  example.primary
-                    ? 'border-brand-300 bg-brand-50/60 px-4 py-4 hover:border-brand-400 hover:bg-brand-50'
-                    : 'border-hairline bg-white px-3.5 py-3 hover:border-brand-300 hover:bg-brand-50',
-                )}
-              >
-                <span className="inline-flex items-center gap-2">
-                  <span
-                    className={cn(
-                      'rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold',
-                      example.primary
-                        ? 'bg-brand-700 text-white'
-                        : 'bg-brand-50 text-brand-700',
-                    )}
-                  >
-                    {example.languageLabel}
-                  </span>
-                </span>
-                <span
-                  className={cn(
-                    'font-medium text-ink',
-                    example.primary ? 'text-base leading-6' : 'text-sm leading-5',
-                  )}
-                >
-                  {example.question}
-                </span>
-                <span className="text-xs leading-4 text-ink-subtle">{example.hint}</span>
-                <span className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700">
-                  {strings.examplesStart}
-                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
 
       {/* --- guided journeys ---------------------------------------------
           Three buttons, three real questions. Each goes through the same

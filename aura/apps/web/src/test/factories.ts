@@ -95,9 +95,11 @@ export function makeAnswer(overrides: Partial<Answer> = {}): Answer {
     model_name: null,
     conflicts: [],
     unanswered_aspects: [],
-    limitations: [
-      'Evidence sufficiency thresholds are uncalibrated structural defaults and have not been validated against an authorised corpus.',
-    ],
+    // A caveat written for the reader. The uncalibrated-thresholds sentence
+    // that used to be here is classified as an internal note and is no longer
+    // displayed, so as a default fixture it tested a hidden element.
+    // `diagnostics.test.ts` covers that sentence directly.
+    limitations: ['The cited documents attach conditions to this figure that the wording above does not state.'],
     rejected_claim_count: 0,
     ...overrides,
   }
