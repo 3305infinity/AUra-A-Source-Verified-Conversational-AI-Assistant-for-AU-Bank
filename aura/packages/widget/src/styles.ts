@@ -183,6 +183,18 @@ button {
   overflow-wrap: anywhere;
 }
 
+/* The turn container outlives the panel, so it is a child of .log rather
+   than the turns being children of it directly. It repeats .log's column
+   layout and gap so that wrapping the turns changes nothing visually, and
+   collapses when empty so a fresh panel has no stray gap under the
+   suggestions. (No backticks in here: this file is a template literal.) */
+.transcript {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.transcript:empty { display: none; }
+
 .msg { max-width: 92%; font-size: 14px; }
 .msg--user {
   align-self: flex-end;

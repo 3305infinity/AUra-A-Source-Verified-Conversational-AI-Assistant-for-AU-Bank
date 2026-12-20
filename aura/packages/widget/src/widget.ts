@@ -41,6 +41,16 @@ import type {
 
 type Teardown = () => void;
 
+/**
+ * How long a pending answer may stay silent before the wait explains itself.
+ *
+ * Eight seconds is comfortably past a warm response and well short of the
+ * cold-start case, where the server loads its search model before it can
+ * answer at all. This changes what the user is told, never how long the
+ * request is given: no timeout, here or on the server, is touched by it.
+ */
+const SLOW_RESPONSE_MS = 8_000;
+
 const ERROR_STRINGS: Record<string, StringKey> = {
   offline: 'errorOffline',
   blocked: 'errorBlocked',
@@ -70,6 +80,23 @@ export class Widget implements AuraWidgetInstance {
 
   private panel: HTMLElement | null = null;
   private log: HTMLElement | null = null;
+  /**
+   * The conversation's turns, owned by the instance rather than by the panel.
+   *
+   * The panel is rebuilt on every open, and on every language change, which
+   * repaints the chrome in the new language while leaving answered turns in
+   * the language they were answered in. That rebuild used to take the turns
+   * with it: closing and reopening, or switching language, left a user
+   * looking at the welcome message with their conversation apparently gone —
+   * and took the feedback buttons with it, so an answer could no longer be
+   * rated once the language picker had been touched.
+   *
+   * Holding the turns in one element that outlives the panel fixes both,
+   * and because the *same* nodes are re-attached rather than re-rendered,
+   * their listeners survive with them. Nothing is refetched and no second
+   * conversation is started: `conversationId` is untouched by open/close.
+   */
+  private transcript: HTMLElement | null = null;
   private live: HTMLElement | null = null;
   private input: HTMLTextAreaElement | null = null;
   private launcher: HTMLButtonElement | null = null;
@@ -200,6 +227,7 @@ export class Widget implements AuraWidgetInstance {
     // removes a node the host page owns.
     this.host.remove();
     this.panel = this.log = this.live = null;
+    this.transcript = null;
     this.input = null;
     this.launcher = null;
   }
@@ -348,6 +376,9 @@ export class Widget implements AuraWidgetInstance {
 
     if (appearance.suggested_questions.length) this.log.append(this.buildSuggestions());
 
+    // Re-attached, not rebuilt. See the field's comment for why that matters.
+    this.log.append(this.ensureTranscript());
+
     panel.append(this.buildComposer());
     panel.append(this.buildFooter());
 
@@ -465,6 +496,12 @@ export class Widget implements AuraWidgetInstance {
 
   // ---- asking ---------------------------------------------------------- //
 
+  /** The turn container, created once per instance and reused thereafter. */
+  private ensureTranscript(): HTMLElement {
+    if (!this.transcript) this.transcript = el('div', 'transcript');
+    return this.transcript;
+  }
+
   private announce(message: string): void {
     if (this.live) this.live.textContent = message;
   }
@@ -474,10 +511,16 @@ export class Widget implements AuraWidgetInstance {
   }
 
   private async ask(question: string): Promise<void> {
-    if (this.busy || this.destroyed || !this.log) return;
+    if (this.busy || this.destroyed) return;
+
+    // The transcript, not the log: a question asked and then closed on must
+    // still have its answer waiting when the panel is reopened. Guarding on
+    // `this.log` used to drop the answer of anyone who closed the panel while
+    // it was still being written.
+    const transcript = this.ensureTranscript();
 
     if (this.turnCount >= this.config!.max_messages) {
-      this.log.append(el('p', 'error', t(this.language, 'limitReached')));
+      transcript.append(el('p', 'error', t(this.language, 'limitReached')));
       this.scroll();
       return;
     }
@@ -488,12 +531,23 @@ export class Widget implements AuraWidgetInstance {
       this.input.disabled = true;
     }
 
-    this.log.append(renderUserTurn(question, this.language));
+    transcript.append(renderUserTurn(question, this.language));
     const status = el('div', 'status');
-    status.append(el('span', 'status__dot'), el('span', undefined, t(this.language, 'thinking')));
-    this.log.append(status);
+    const statusText = el('span', undefined, t(this.language, 'thinking'));
+    status.append(el('span', 'status__dot'), statusText);
+    transcript.append(status);
     this.announce(t(this.language, 'thinking'));
     this.scroll();
+
+    // The first question after the server has been idle pays for loading the
+    // search model, which takes appreciably longer than a warm request. Going
+    // quiet for that long reads as a hang, so the wait explains itself rather
+    // than leaving the user guessing whether it is broken.
+    const slow = window.setTimeout(() => {
+      if (this.destroyed || !statusText.isConnected) return;
+      statusText.textContent = t(this.language, 'thinkingSlow');
+      this.announce(t(this.language, 'thinkingSlow'));
+    }, SLOW_RESPONSE_MS);
 
     // Stable per attempt, so pressing Retry replays the stored answer rather
     // than asking the bank the same question twice.
@@ -510,7 +564,7 @@ export class Widget implements AuraWidgetInstance {
         this.language,
         clientMessageId,
       );
-      if (this.destroyed || !this.log) return;
+      if (this.destroyed) return;
 
       status.remove();
       const node = renderAssistantTurn(
@@ -519,15 +573,16 @@ export class Widget implements AuraWidgetInstance {
         this.language,
       );
       node.append(this.buildFeedback(turn.assistant.id));
-      this.log.append(node);
+      transcript.append(node);
       this.turnCount += 1;
       this.announce(`${t(this.language, 'newMessage')}: ${turn.assistant.content}`);
     } catch (error) {
-      if (this.destroyed || !this.log) return;
+      if (this.destroyed) return;
       status.remove();
-      this.log.append(this.buildError(error as AuraApiError, question));
+      transcript.append(this.buildError(error as AuraApiError, question));
       this.report(error as Error);
     } finally {
+      window.clearTimeout(slow);
       this.busy = false;
       if (this.input && !this.destroyed) {
         this.input.disabled = false;

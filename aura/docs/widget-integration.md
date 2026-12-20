@@ -488,7 +488,7 @@ every number a visitor sees comes from the widget, cited.
 
 ### End-to-end results
 
-All thirteen boolean checks pass against the live backend.
+All fifteen boolean checks pass against the live backend.
 
 | Check | Result |
 |---|---|
@@ -501,10 +501,17 @@ All thirteen boolean checks pass against the live backend.
 | Follow-up stays in one conversation | yes, no second `POST /conversations` |
 | Hindi UI applies | yes |
 | Feedback submits | `PUT /…/feedback -> 201` |
+| Feedback controls survive a language change | 2 before, 2 after |
 | Close and reopen | yes |
+| Transcript survives close and reopen | 3 messages before, 3 after |
 | Console errors | none |
 | Off-allowlist origin refused | `http://127.0.0.1:4173` blocked by CORS |
 | Credentials in page or storage | none; `localStorage`, `sessionStorage` and `document.cookie` all empty |
+
+The last two rows were failures when this page was first verified: the
+transcript dropped to 1 message on reopen and the feedback controls dropped to
+0 after a language change. Both are fixed, and
+`packages/widget/src/__tests__/transcript.test.ts` pins them.
 
 The answer quoted AU Bank's consolidated schedule of charges with a page
 number. `127.0.0.1` and `localhost` are **different origins**: only the latter
@@ -514,23 +521,24 @@ is allowlisted, and the former is refused. That is the origin check working.
 
 1. **The first question after an API restart times out.** BGE-M3 takes about
    51 seconds to load on CPU and `assistant_timeout_seconds` is 45, so the
-   first request loses the race. Ask one throwaway question to warm the model
-   before demonstrating. The timeout was not raised to paper over this.
-2. **Reopening the panel does not restore the transcript.** Closing and
-   reopening works, but the message log re-renders from the welcome state. The
-   conversation still exists server-side; the widget simply does not refetch
-   it.
-3. **Switching language removes the feedback controls** from answers already
-   on screen, and they do not come back. Rate an answer before changing
-   language.
-4. **`PATCH /api/v1/widgets/{id}` replaces the whole `appearance` object**; it
+   first request loses the race — measured on this machine as
+   `embedding_provider_selected` at 09:06:24 and `embedding_model_loaded` at
+   09:07:15. Ask one throwaway question to warm the model before
+   demonstrating. **The timeout was not raised to paper over this**, and no
+   backend configuration was changed. What the widget does instead is explain
+   the wait: after 8 seconds of silence the status line changes from "Looking
+   through the documents…" to "Still looking. The first question after a quiet
+   spell takes longer while the search model loads." That is a message beside
+   the request, not a timeout on it, so it never shortens or lengthens how long
+   the answer is given. It is translated in all three languages.
+2. **`PATCH /api/v1/widgets/{id}` replaces the whole `appearance` object**; it
    does not merge. Send the complete appearance or the omitted fields revert
    to their defaults.
-5. **Auto-initialisation gives the host page no handle.** `open()`, `close()`
+3. **Auto-initialisation gives the host page no handle.** `open()`, `close()`
    and `setLanguage()` live on the instance `init()` returns, and the
    attribute path discards it. A page that needs its own controls must skip
    `data-aura-widget` and call `init()` itself.
-6. The pre-existing widget `CWpNy0…` has `http://::1:5173` in its allowlist,
+4. The pre-existing widget `CWpNy0…` has `http://::1:5173` in its allowlist,
    which is not a well-formed origin — the bracketed form is `http://[::1]:5173`.
 
 ### Local demonstration versus production

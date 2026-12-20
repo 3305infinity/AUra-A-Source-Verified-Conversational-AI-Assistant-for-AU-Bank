@@ -26,6 +26,7 @@ export type StringKey =
   | 'send'
   | 'sending'
   | 'thinking'
+  | 'thinkingSlow'
   | 'close'
   | 'suggestionsLabel'
   | 'sources'
@@ -64,6 +65,7 @@ const en: Table = {
   send: 'Send',
   sending: 'Sending',
   thinking: 'Looking through the documents…',
+  thinkingSlow: 'Still looking. The first question after a quiet spell takes longer while the search model loads.',
   close: 'Close',
   suggestionsLabel: 'Suggested questions',
   sources: 'Sources',
@@ -104,6 +106,7 @@ const hi: Table = {
   send: 'भेजें',
   sending: 'भेजा जा रहा है',
   thinking: 'दस्तावेज़ों में देखा जा रहा है…',
+  thinkingSlow: 'अभी भी देखा जा रहा है। कुछ देर बाद का पहला प्रश्न अधिक समय लेता है, क्योंकि खोज मॉडल लोड होता है।',
   close: 'बंद करें',
   suggestionsLabel: 'सुझाए गए प्रश्न',
   sources: 'स्रोत',
@@ -143,6 +146,7 @@ const hiLatn: Table = {
   send: 'Bhejein',
   sending: 'Bheja ja raha hai',
   thinking: 'Documents mein dekha ja raha hai…',
+  thinkingSlow: 'Abhi bhi dekha ja raha hai. Kuch der baad ka pehla sawaal zyada time leta hai, kyunki search model load hota hai.',
   close: 'Band karein',
   suggestionsLabel: 'Sujhaye gaye sawaal',
   sources: 'Sources',
