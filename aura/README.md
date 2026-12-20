@@ -548,20 +548,21 @@ actually existed five of them returned `insufficient_evidence`.
 
 ## Current test state
 
-Measured 20 December 2026, final run.
+Measured 20 December 2026. [`docs/test-results.md`](docs/test-results.md) is
+the authoritative record; this block is the summary.
 
 ```
-pytest tests/ -q                         2477 passed, 2 skipped, 0 failed   (20m 34s, exit 0)
-pytest tests/security/ -q                 340 collected (inside the 2477)
-ruff check apps/api/app tests scripts    All checks passed!
-ruff format --check .                    4 pre-existing files would reformat  (none of them ours)
-mypy apps/api/app                        1 error in 1 file (190 checked)       (see below)
-alembic check (AURA_MIGRATION_TARGET=test)  No new upgrade operations detected.
-pip check                                No broken requirements found.
-npm test (apps/web)                      305 passed, 19 files
-npm test (packages/widget)                89 passed,  4 files
-tsc -b --force / eslint . / vite build   exit 0 / exit 0 / built in 13.75s
-widget build / npm pack --dry-run        exit 0 / 17 files, 138.7 kB (not published)
+pytest tests/ -q                         2625 passed, 2 skipped, 0 failed   (25m 50s, exit 0)
+pytest tests/security/ -q                 340 collected (inside the 2625)
+ruff check .                             All checks passed!
+ruff format --check .                    347 files already formatted
+mypy apps/api/app                        Success: no issues found (194 checked)
+alembic upgrade head (empty database)    0001_initial -> 0009_discovery_depth, exit 0
+alembic check                            No new upgrade operations detected.
+npm test (apps/web)                      341 passed, 22 files
+npm test (packages/widget)                128 passed,  6 files
+tsc --noEmit / eslint src / vite build   exit 0 / exit 0 / built in 24.3s
+widget tsc / eslint / build              exit 0 / exit 0 / aura.js 35.47 kB (12.59 kB gzip)
 ```
 
 The 2 skips are skipped by their own conditions, not by configuration, and are

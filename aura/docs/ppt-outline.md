@@ -249,7 +249,7 @@ embed snippet.
   embedding page cannot widen them.
 * A request from an unregistered origin is refused at the API, not merely
   hidden in the browser.
-* 89 widget tests, including Playwright runs against a real browser.
+* 128 widget tests, including Playwright runs against a real browser.
 
 **Speaker notes:** The widget talks to the same versioned public API as the web
 app; there is no second answer path with weaker checks.
@@ -268,7 +268,7 @@ visible at a glance. Plus `11-widget-integration.png` for the embed snippet.
 
 | Built and tested | Not claimed |
 |---|---|
-| 2,477 backend · 305 frontend · 89 widget tests passing | AU Bank answer accuracy — **not established** |
+| 2,625 backend · 341 frontend · 128 widget tests passing | AU Bank answer accuracy — **not established** |
 | Ingestion, retrieval, grounding, abstention, conflicts, calculators, multilingual, widget, admin plane | Bedrock answer quality — **never invoked** |
 | Local load figures, measured on one laptop | Production capacity — **not measured** |
 | AWS architecture, deploy scripts, cost model | **Designed for the Finale, not deployed.** No AWS resource exists |

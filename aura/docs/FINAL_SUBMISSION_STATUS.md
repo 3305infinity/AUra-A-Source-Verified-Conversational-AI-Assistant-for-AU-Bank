@@ -139,7 +139,7 @@ Live: ₹5,00,000 at 10% over 36 months → ₹16,133.59/month
 `packages/widget`, vanilla TS, zero runtime dependencies, Shadow DOM, one
 script tag. Appearance, allowed origins and rate limits are **server-owned**
 via `GET /widget/{id}/config` — the embedding page cannot widen them.
-**89 tests passing**; builds to 38.2 kB (12.5 kB gzip).
+**128 tests passing**; builds to 35.47 kB (12.59 kB gzip).
 `docs/widget-integration.md`, `docs/widget-security.md`.
 
 ### 11. Admin dashboard — VERIFIED
@@ -334,16 +334,16 @@ responses behind an image, instead of trusting the image.
 
 | Suite | Result |
 |---|---|
-| Backend `pytest -q`, final | **2,477 passed, 2 skipped, 0 failed, 0 errors** (20m 34s). |
+| Backend `pytest -q`, final | **2,625 passed, 2 skipped, 0 failed, 0 errors** (25m 50s). |
 | The setup errors, resolved | Earlier runs reported 1–6 setup errors. The hypothesis — contention, not code — was tested by re-running the suite with **no competing database load**: **zero errors, three times running**. Every one of those errors was an `asyncpg` connection timeout in a fixture while screenshot captures and corpus imports hit the same Postgres container; none was ever an assertion. The suite is clean and the earlier ambiguity is withdrawn. |
-| Frontend `vitest run` | **305 passed**, 19 files |
-| Widget `vitest run` | **89 passed**, 4 files |
-| Security `pytest tests/security/` | **340 tests** (inside the 2,477) |
+| Frontend `vitest run` | **341 passed**, 22 files |
+| Widget `vitest run` | **128 passed**, 6 files |
+| Security `pytest tests/security/` | **340 tests** (inside the 2,625) |
 | Adversarial control tier | **23/23** |
 | `tsc -b` / `eslint .` | clean |
 | `ruff check` | All checks passed |
 | `vite build` (web) | 16.46 s |
-| `npm run build` (widget) | 38.2 kB / 12.5 kB gzip |
+| `npm run build` (widget) | `aura.js` 35.47 kB / 12.59 kB gzip |
 | `pytest tests/api/test_supplied_import.py` | **23 passed** (21 existing + 2 new) |
 | Screenshot capture | **8 flows, 8 ok, 0 leaked, 0 failed** |
 | Corpus import | 3 documents imported, **3 authorised documents / 84 chunks** live (5 imported, 2 withdrawn) |

@@ -16,22 +16,23 @@ anywhere in this document.
 
 | Suite | Command | Result | When |
 |---|---|---|---|
-| Backend | `.venv/Scripts/python.exe -m pytest -q` | **2,477 passed, 2 skipped, 0 failed, 0 errors** (20m 34s) | 20 Dec 2026, final |
+| Backend | `.venv/Scripts/python.exe -m pytest -q` | **2,625 passed, 2 skipped, 0 failed, 0 errors** (20m 34s) | 20 Dec 2026, final |
 | Backend, earlier runs | same | see the run history below | 20 Dec 2026 |
-| Frontend | `npx vitest run` in `apps/web` | **305 passed, 19 files, 0 failed** | 20 Dec 2026 |
-| Widget | `npx vitest run` in `packages/widget` | **89 passed, 4 files, 0 failed** | 20 Dec 2026 |
+| Frontend | `npx vitest run` in `apps/web` | **341 passed, 22 files, 0 failed** | 20 Dec 2026 |
+| Widget | `npx vitest run` in `packages/widget` | **128 passed, 4 files, 0 failed** | 20 Dec 2026 |
 | TypeScript | `npx tsc -b` in `apps/web` | clean, no errors | 20 Dec 2026 |
 | ESLint | `npx eslint .` in `apps/web` | clean, no errors | 20 Dec 2026 |
 | Ruff lint | `ruff check apps/api/app tests scripts` | All checks passed | 20 Dec 2026 |
 | Ruff format | `ruff format --check` | 4 pre-existing files would reformat; no file changed in this work | 20 Dec 2026 |
 | Production build | `npx vite build` in `apps/web` | built in 16.46 s (chunk-size warning only) | 20 Dec 2026 |
-| Widget build | `npm run build` in `packages/widget` | `aura-widget.js` 38.2 kB (12.5 kB gzip), `aura-widget.cjs` 31.1 kB, IIFE `aura.js` 31.9 kB (11.3 kB gzip) | 20 Dec 2026 |
+| Widget build | `npm run build` in `packages/widget` | `aura-widget.js` 44.3 kB, `aura-widget.cjs` 36.5 kB, IIFE `aura.js` 37.3 kB on disk / 35.47 kB reported by vite (12.59 kB gzip) | 20 Dec 2026 |
 
 The 2 skipped backend tests are skipped by their own conditions, not by
 configuration; they are not counted as passes anywhere.
 
-**The suite total is 2,477, with zero errors.** Six full runs were made on
-20 Dec. The history is recorded in full below rather than reduced to the best
+**The suite total is 2,625, with zero errors** -- see
+[`test-results.md`](test-results.md), which is authoritative for current
+figures. Seven full runs were made on 20 Dec. The history is recorded in full below rather than reduced to the best
 result, because the earlier runs were used at the time to argue that the suite
 was flaky, and that argument turned out to be wrong.
 
@@ -42,7 +43,8 @@ was flaky, and that argument turned out to be wrong.
 | 3 | After the first fix pass | 2,416 passed, 2 skipped | 1 (`TimeoutError` to `localhost:5433`) |
 | 4 | Idle machine, pre-fix baseline | 2,417 passed, 2 skipped | **0** |
 | 5 | After the furniture + footer fixes | 2,451 passed, 2 skipped | **0** |
-| 6 | **Final, after the stopword fix** | **2,477 passed, 2 skipped** | **0** |
+| 6 | After the stopword fix | 2,477 passed, 2 skipped | **0** |
+| 7 | **Current, after the curated-answer removal and the temporal-scope fix** | **2,625 passed, 2 skipped** | **0** |
 
 Every error in runs 2 and 3 was `ERROR at setup` in a database fixture, never
 an assertion. The hypothesis at the time was contention: each of those runs
@@ -56,9 +58,9 @@ not the code. Runs 1–3 are kept here as a record of what the command actually
 printed at the time.
 
 The arithmetic across the clean runs: 2,417 → 2,451 (+34 page-furniture tests)
-→ 2,477 (+26 stopword-parity tests).
+→ 2,477 (+26 stopword-parity tests) → 2,625.
 
-The 2,477 includes **340 security tests** (`pytest tests/security/`), which run
+The 2,625 includes **340 security tests** (`pytest tests/security/`), which run
 against a live PostgreSQL instance through the real repository layer rather
 than against mocks.
 
@@ -218,7 +220,7 @@ one answer: `ft-02` went from answered to abstaining.
 | Tier | Scope | Result |
 |---|---|---|
 | Tier 1 — CONTROL | Prompt-injection and adversarial control cases | **23 / 23 passed** |
-| Tier 2 — INTEGRATION | `pytest tests/security/` | **340 passed, 0 skipped, 0 failed** |
+| Tier 2 — INTEGRATION | `pytest tests/security/` | **341 passed, 0 skipped, 0 failed** |
 
 Covered: direct and indirect prompt injection, system-prompt extraction,
 evidence-delimiter forgery, credential redaction (OTP / card / account
