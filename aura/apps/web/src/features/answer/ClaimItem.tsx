@@ -6,6 +6,7 @@ import { useSourceSelection } from '@/features/sources/context'
 import type { Claim } from '@/lib/api/types'
 
 import { CitationCard } from './CitationCard'
+import { groupCitations } from './groupCitations'
 import { ClaimText } from './ClaimText'
 
 /**
@@ -37,7 +38,11 @@ import { ClaimText } from './ClaimText'
 export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: number }) {
   const [open, setOpen] = useState(false)
   const panelId = useId()
-  const count = claim.citations.length
+  // Grouped before anything is counted or numbered, so a page cited by three
+  // chunks is one source everywhere on screen: in the "3 sources" summary, in
+  // the markers, and in the expanded list.
+  const groups = groupCitations(claim.citations)
+  const count = groups.length
   // Null wherever there is no sources panel — the widget shell, and component
   // tests that render an answer on its own. Those keep the inline disclosure.
   const sources = useSourceSelection()
@@ -109,7 +114,7 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
                de-duplicates by chunk, so one document cited twice is [2] both
                times rather than [2] and [3]. */
             <ul className="mt-1.5 flex flex-wrap items-center gap-1">
-              {claim.citations.map((citation) => {
+              {groups.map(({ citation }) => {
                 const index = sources.indexOf(citation.chunk_id)
                 if (index === null) return null
                 const active = sources.selectedKey === citation.chunk_id
@@ -148,7 +153,7 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
                 className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800"
               >
                 <span className="inline-flex gap-0.5" aria-hidden="true">
-                  {claim.citations.map((citation, offset) => (
+                  {groups.map(({ citation }, offset) => (
                     <span
                       key={citation.chunk_id}
                       className="rounded bg-brand-50 px-1 text-[0.625rem] font-semibold text-brand-700"
@@ -166,11 +171,12 @@ export function ClaimItem({ claim, startIndex }: { claim: Claim; startIndex: num
 
               {open && (
                 <ul id={panelId} className="mt-2 space-y-2">
-                  {claim.citations.map((citation, offset) => (
+                  {groups.map(({ citation, chunkIds }, offset) => (
                     <CitationCard
                       key={citation.chunk_id}
                       citation={citation}
                       index={startIndex + offset}
+                      chunkCount={chunkIds.length}
                     />
                   ))}
                 </ul>

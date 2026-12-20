@@ -1,4 +1,5 @@
 import type { AssistantResponse } from '@/lib/api/assistantTypes'
+import type { Language } from '@/lib/api/types'
 
 /** A suggested next question, with why it is being offered. */
 export interface FollowUp {
@@ -6,6 +7,14 @@ export interface FollowUp {
   question: string
   /** Short label explaining where this came from. Shown as a tooltip. */
   origin: string
+  /**
+   * The language to ask it in, when it is not the interface language.
+   *
+   * Only the welcome screen's example conversations set this. A follow-up
+   * derived from the response is already in the language that response came
+   * back in, so it has nothing to override.
+   */
+  language?: Language
 }
 
 const MAX_FOLLOW_UPS = 3

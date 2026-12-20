@@ -14,6 +14,7 @@ import { listWidgets } from '@/lib/api/widgets'
 import { WorkflowsPanel } from '@/features/workflows/WorkflowsPanel'
 import { cn } from '@/lib/cn'
 import { stringsFor } from '@/lib/i18n'
+import type { Language } from '@/lib/api/types'
 import { useLanguage } from '@/lib/useLanguage'
 
 /** Below this the sidebar becomes an overlay rather than a column. */
@@ -59,6 +60,24 @@ export default function App() {
   const [language, setLanguage] = useLanguage()
   const strings = stringsFor(language)
   const chat = useChat(language)
+  /**
+   * Send a question, optionally in a language other than the current one.
+   *
+   * The welcome screen's example conversations are the only caller that
+   * passes a language. They need both halves of this and in this order: the
+   * turn itself must carry the language, because `useChat` closed over the
+   * old one and React has not re-rendered yet, and the interface must follow,
+   * because a Hindi answer under English chrome reads as a bug rather than a
+   * demonstration.
+   */
+  const askIn = useCallback(
+    (question: string, next?: Language) => {
+      if (next && next !== language) setLanguage(next)
+      chat.send(question, next)
+    },
+    [chat, language, setLanguage],
+  )
+
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -219,7 +238,7 @@ export default function App() {
                         ? strings.archivedNotice
                         : null
                     }
-                    onSend={chat.send}
+                    onSend={askIn}
                     onCancel={chat.cancel}
                     onRetry={chat.retry}
                     onSubmitCalculation={chat.submitCalculation}

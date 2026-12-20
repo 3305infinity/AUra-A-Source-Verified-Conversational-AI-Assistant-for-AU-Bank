@@ -5,6 +5,7 @@ import { formatDate, hostnameOf } from '@/lib/format'
 import type { Citation } from '@/lib/api/types'
 
 import { MissingMetadata } from './MissingMetadata'
+import { viewSourceUrl } from './groupCitations'
 
 /**
  * One source behind one claim.
@@ -24,15 +25,23 @@ import { MissingMetadata } from './MissingMetadata'
 export function CitationCard({
   citation,
   index,
+  chunkCount = 1,
   className,
 }: {
   citation: Citation
   /** 1-based marker matching the inline reference in the claim. */
   index: number
+  /**
+   * How many retrieved chunks this one card stands for. Above one it is
+   * stated rather than hidden: the reader is seeing fewer cards than there
+   * was evidence, and that is worth saying plainly.
+   */
+  chunkCount?: number
   className?: string
 }) {
   const host = hostnameOf(citation.source_url)
   const effective = formatDate(citation.effective_date)
+  const viewUrl = viewSourceUrl(citation)
 
   return (
     <li
@@ -51,23 +60,47 @@ export function CitationCard({
 
         <div className="min-w-0 flex-1">
           {/* --- title ----------------------------------------------------- */}
+          {/* The document's own title when it has one. When it does not --
+              which is currently every crawled PDF, since `document_title` is
+              null across the corpus -- its filename, shown as a filename and
+              not dressed up as a title. No title is composed from a slug: a
+              tidied-up "consolidated-SOC-EN" reads as the document's real
+              name, and this is a schedule of bank charges. With neither, the
+              absence is stated. */}
           <p className="text-sm font-medium leading-snug text-ink">
             {citation.document_title ?? (
-              <span className="text-ink-subtle italic">Untitled document</span>
+              citation.document_filename ? (
+                <span className="font-mono text-xs text-ink">{citation.document_filename}</span>
+              ) : (
+                <span className="text-ink-subtle italic">Untitled document</span>
+              )
             )}
           </p>
 
           {/* --- link ------------------------------------------------------ */}
-          {citation.source_url ? (
+          {citation.source_url && viewUrl ? (
             <a
-              href={citation.source_url}
+              href={viewUrl}
               target="_blank"
               rel="noopener noreferrer nofollow"
               className="mt-1 inline-flex max-w-full items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800 hover:underline"
             >
               <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{host ?? citation.source_url}</span>
+              {/* Named by what it does. The host alone ("www.au.bank.in") told
+                  the reader where the file lives, not that clicking opens the
+                  document they are reading about, at the page it was cited
+                  from. The host stays, after the label and quieter. */}
+              <span className="shrink-0">View source</span>
+              {citation.page_number !== null && (
+                <span className="shrink-0 text-ink-muted">· page {citation.page_number}</span>
+              )}
+              {host && <span className="truncate text-ink-subtle">({host})</span>}
             </a>
+          ) : citation.source_url ? (
+            <p className="mt-1 inline-flex items-center gap-1 text-xs text-ink-subtle">
+              <FileText className="h-3 w-3" aria-hidden="true" />
+              Source link unavailable
+            </p>
           ) : (
             <p className="mt-1 inline-flex items-center gap-1 text-xs text-ink-subtle">
               <FileText className="h-3 w-3" aria-hidden="true" />
@@ -89,6 +122,12 @@ export function CitationCard({
                 <Hash className="h-3 w-3 text-ink-subtle" aria-hidden="true" />
                 <dt className="sr-only">Page</dt>
                 <dd>Page {citation.page_number}</dd>
+              </div>
+            )}
+            {chunkCount > 1 && (
+              <div className="inline-flex items-center gap-1">
+                <dt className="sr-only">Retrieved passages</dt>
+                <dd>{chunkCount} passages</dd>
               </div>
             )}
             {citation.document_version !== null && (

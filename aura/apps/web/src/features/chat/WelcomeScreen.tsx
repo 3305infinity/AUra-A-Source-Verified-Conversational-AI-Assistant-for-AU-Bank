@@ -1,4 +1,15 @@
-import { Calculator, FileSearch, Inbox, Quote, Search, ShieldCheck, Wallet } from 'lucide-react'
+import {
+  ArrowRight,
+  Calculator,
+  ExternalLink,
+  FileSearch,
+  FileText,
+  Inbox,
+  Quote,
+  Search,
+  ShieldCheck,
+  Wallet,
+} from 'lucide-react'
 
 import { Logo } from '@/components/ui/Logo'
 import { Spinner } from '@/components/ui/Spinner'
@@ -6,6 +17,7 @@ import { cn } from '@/lib/cn'
 import type { Language } from '@/lib/api/types'
 import { LANGUAGES, type Strings } from '@/lib/i18n'
 
+import { EXAMPLE_CONVERSATIONS } from './examples'
 import { JOURNEYS, type Journey } from './journeys'
 import { useCorpusStatus } from './useCorpusStatus'
 
@@ -40,13 +52,39 @@ export function WelcomeScreen({
   onLanguageChange,
 }: {
   strings: Strings
-  onPick: (question: string) => void
+  onPick: (question: string, language?: Language) => void
   language?: Language
   /** Omitted by the widget shell, which has no language control of its own. */
   onLanguageChange?: (language: Language) => void
 }) {
   const { status, loadState } = useCorpusStatus()
   const suggestions = status?.suggestions ?? []
+
+  // The documents behind the suggestions, not the suggestions themselves.
+  //
+  // This block used to list `suggestion.label`, which is text lifted from a
+  // retrieved chunk -- against the live corpus that produced "Parameters
+  // particulars", "Account" and "5 free transactions in a month" under a
+  // heading promising indexed documents. Those are fragments of a fee table,
+  // not documents, and reading them as a source list tells you nothing about
+  // what AUra can answer from.
+  //
+  // What a reader needs is which documents are indexed, so that is what is
+  // shown: `source_title` and `source_url`, both sent by the same endpoint,
+  // de-duplicated by URL. A suggestion with no title contributes nothing and
+  // is dropped rather than labelled with its fragment -- showing fewer
+  // sources is honest, inventing a title for one is not.
+  const sources = (() => {
+    const seen = new Map<string, { title: string; url: string | null }>()
+    for (const suggestion of suggestions) {
+      if (!suggestion.sourceTitle) continue
+      const key = suggestion.sourceUrl ?? `title:${suggestion.sourceTitle}`
+      if (!seen.has(key)) {
+        seen.set(key, { title: suggestion.sourceTitle, url: suggestion.sourceUrl })
+      }
+    }
+    return [...seen.values()]
+  })()
 
   // Three states, not two. Offering no questions is right in both of the
   // non-loading ones — we must never guess at questions — but the *sentence*
@@ -107,6 +145,60 @@ export function WelcomeScreen({
           })}
         </div>
       )}
+
+      {/* --- example conversations --------------------------------------
+          Three real questions in three languages. Each is submitted through
+          the same send path the composer uses, with its own language, so what
+          appears is whatever the backend returned -- an abstention included.
+          Nothing here carries an answer. */}
+      <div className="mt-8 w-full">
+        <p className="mb-3 text-xs font-medium uppercase tracking-wide text-ink-subtle">
+          {strings.examplesLabel}
+        </p>
+        <ul className="grid gap-3 sm:grid-cols-2">
+          {EXAMPLE_CONVERSATIONS.map((example) => (
+            <li key={example.id} className={example.primary ? 'sm:col-span-2' : undefined}>
+              <button
+                type="button"
+                lang={example.language === 'hi' ? 'hi' : 'en'}
+                onClick={() => onPick(example.question, example.language)}
+                className={cn(
+                  'group flex h-full w-full flex-col items-start gap-1.5 rounded-xl border text-left transition-colors',
+                  example.primary
+                    ? 'border-brand-300 bg-brand-50/60 px-4 py-4 hover:border-brand-400 hover:bg-brand-50'
+                    : 'border-hairline bg-white px-3.5 py-3 hover:border-brand-300 hover:bg-brand-50',
+                )}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <span
+                    className={cn(
+                      'rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold',
+                      example.primary
+                        ? 'bg-brand-700 text-white'
+                        : 'bg-brand-50 text-brand-700',
+                    )}
+                  >
+                    {example.languageLabel}
+                  </span>
+                </span>
+                <span
+                  className={cn(
+                    'font-medium text-ink',
+                    example.primary ? 'text-base leading-6' : 'text-sm leading-5',
+                  )}
+                >
+                  {example.question}
+                </span>
+                <span className="text-xs leading-4 text-ink-subtle">{example.hint}</span>
+                <span className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700">
+                  {strings.examplesStart}
+                  <ArrowRight className="h-3 w-3" aria-hidden="true" />
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
 
       {/* --- guided journeys ---------------------------------------------
           Three buttons, three real questions. Each goes through the same
@@ -169,35 +261,34 @@ export function WelcomeScreen({
           />
         )}
 
-        {suggestions.length > 0 && (
+        {sources.length > 0 && (
           <>
             <p className="mb-3 text-xs font-medium uppercase tracking-wide text-ink-subtle">
-              {strings.suggestionsFromCorpus}
+              {strings.sourcesLabel}
             </p>
             <ul className="grid gap-2 sm:grid-cols-2">
-              {suggestions.map((suggestion) => (
-                <li key={suggestion.text}>
-                  <button
-                    type="button"
-                    onClick={() => onPick(suggestion.text)}
-                    title={suggestion.sourceTitle ?? undefined}
-                    className="group flex w-full items-center gap-2.5 rounded-xl border border-hairline bg-white px-3.5 py-3 text-left transition-colors hover:border-brand-200 hover:bg-brand-50"
-                  >
-                    <FileSearch
-                      className="h-4 w-4 shrink-0 text-accent transition-colors group-hover:text-brand-600"
+              {sources.map((source) => (
+                <li key={source.url ?? source.title}>
+                  <div className="flex h-full items-start gap-2.5 rounded-xl border border-hairline bg-white px-3.5 py-3 text-left">
+                    <FileText
+                      className="mt-0.5 h-4 w-4 shrink-0 text-accent"
                       aria-hidden="true"
                     />
                     <span className="min-w-0">
-                      <span className="block truncate text-sm leading-5 text-ink">
-                        {suggestion.label}
-                      </span>
-                      {suggestion.sourceTitle && (
-                        <span className="block truncate text-xs leading-4 text-ink-subtle">
-                          {suggestion.sourceTitle}
-                        </span>
+                      <span className="block text-sm leading-5 text-ink">{source.title}</span>
+                      {source.url && (
+                        <a
+                          href={source.url}
+                          target="_blank"
+                          rel="noopener noreferrer nofollow"
+                          className="mt-0.5 inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-800 hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          {strings.viewSource}
+                        </a>
                       )}
                     </span>
-                  </button>
+                  </div>
                 </li>
               ))}
             </ul>

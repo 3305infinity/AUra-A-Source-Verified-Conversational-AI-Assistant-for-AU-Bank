@@ -87,7 +87,8 @@ export function ChatView({
    * it.
    */
   notice?: string | null
-  onSend: (question: string) => void
+  /** The optional language applies to this turn and is set as the interface language. */
+  onSend: (question: string, language?: Language) => void
   onCancel: () => void
   onRetry: (messageId: string) => void
   onSubmitCalculation: (messageId: string, calculation: CalculationInputsWrite) => void

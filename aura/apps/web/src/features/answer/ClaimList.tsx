@@ -1,6 +1,7 @@
 import type { Claim } from '@/lib/api/types'
 
 import { ClaimItem } from './ClaimItem'
+import { groupCitations } from './groupCitations'
 
 /**
  * Claims in order, with citation numbering running continuously across them.
@@ -18,7 +19,11 @@ export function ClaimList({ claims }: { claims: Claim[] }) {
     <ul className="space-y-3">
       {claims.map((claim, index) => {
         const startIndex = cursor
-        cursor += claim.citations.length
+        // Advance by what the claim will actually render, not by how many
+        // chunks it cites: ClaimItem groups same-document-same-page citations
+        // into one card, and counting ungrouped here would leave gaps in the
+        // numbering the reader sees.
+        cursor += groupCitations(claim.citations).length
         return (
           <ClaimItem
             key={`${startIndex}-${index}-${claim.text.slice(0, 24)}`}

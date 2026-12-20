@@ -87,7 +87,8 @@ export interface UseChatResult {
   /** Permanent, and it takes every message with it. */
   deleteConversation: (id: string) => Promise<void>
 
-  send: (question: string) => void
+  /** `languageOverride` applies to this turn only; it does not change the interface. */
+  send: (question: string, languageOverride?: Language) => void
   retry: (messageId: string) => void
   submitCalculation: (messageId: string, calculation: CalculationInputsWrite) => void
   cancel: () => void
@@ -453,11 +454,21 @@ export function useChat(language: Language): UseChatResult {
   )
 
   const submit = useCallback(
-    (question: string, calculation: CalculationInputsWrite | null) => {
+    (
+      question: string,
+      calculation: CalculationInputsWrite | null,
+      // An explicit language for this one turn. The example conversations on
+      // the welcome screen need it: they switch the interface *and* send in
+      // the same click, and React has not applied the new `language` prop by
+      // the time this runs, so without it the first Hindi example would be
+      // asked in English.
+      languageOverride?: Language,
+    ) => {
       const trimmed = question.trim()
       if (!trimmed) return
 
-      const ids = appendTurn(trimmed, language, calculation)
+      const lang = languageOverride ?? language
+      const ids = appendTurn(trimmed, lang, calculation)
 
       if (activeId !== DRAFT_ID) {
         void run(
@@ -465,7 +476,7 @@ export function useChat(language: Language): UseChatResult {
           ids.assistantId,
           ids.userId,
           trimmed,
-          language,
+          lang,
           calculation,
           ids.clientMessageId,
         )
@@ -488,7 +499,7 @@ export function useChat(language: Language): UseChatResult {
             ids.assistantId,
             ids.userId,
             trimmed,
-            language,
+            lang,
             calculation,
             ids.clientMessageId,
           )
@@ -506,7 +517,11 @@ export function useChat(language: Language): UseChatResult {
     [activeId, appendTurn, language, patchMessage, run, upsertSummary],
   )
 
-  const send = useCallback((question: string) => submit(question, null), [submit])
+  const send = useCallback(
+    (question: string, languageOverride?: Language) =>
+      submit(question, null, languageOverride),
+    [submit],
+  )
 
   const retry = useCallback(
     (messageId: string) => {

@@ -75,8 +75,11 @@ describe('AnswerCard', () => {
       // `/Effective/` alone also matches the visually-hidden <dt> label.
       expect(screen.getByText(/^Effective \d/)).toBeInTheDocument()
 
-      const link = screen.getByRole('link', { name: /bank\.example\.com/ })
-      expect(link).toHaveAttribute('href', 'https://bank.example.com/charges.pdf')
+      // The link opens the PDF at the page it was cited from. `#page=` is a
+      // fragment, so it never reaches the bank's server and cannot turn a
+      // working link into a 404.
+      const link = screen.getByRole('link', { name: /View source/ })
+      expect(link).toHaveAttribute('href', 'https://bank.example.com/charges.pdf#page=1')
       expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'))
     })
 
@@ -91,6 +94,36 @@ describe('AnswerCard', () => {
       expect(screen.getByText(/Uploaded document — no public link/)).toBeInTheDocument()
       expect(screen.getByText('Effective date not stated')).toBeInTheDocument()
       expect(screen.getByText(/Not stated by this source/)).toBeInTheDocument()
+    })
+
+    it('names an untitled document by its filename rather than guessing', async () => {
+      const user = userEvent.setup()
+      render(
+        <AnswerCard
+          response={makeAnswerResponse({
+            answer: makeAnswer({
+              claims: [
+                makeClaim({
+                  citations: [
+                    makeCitation({
+                      document_title: null,
+                      document_filename: 'e01-savings-soc-en.pdf',
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          })}
+          requestedLanguage="en"
+        />,
+      )
+
+      await user.click(screen.getByRole('button', { name: /1 source/i }))
+
+      // The filename, verbatim. Not "E01 Savings SOC EN", which would read as
+      // the document's real name and be one this never saw.
+      expect(screen.getByText('e01-savings-soc-en.pdf')).toBeInTheDocument()
+      expect(screen.queryByText('Untitled document')).not.toBeInTheDocument()
     })
 
     it('never renders a link when the source has no URL', async () => {
@@ -111,11 +144,18 @@ describe('AnswerCard', () => {
               claims: [
                 makeClaim({
                   text: 'First claim.',
-                  citations: [makeCitation({ chunk_id: 'a' }), makeCitation({ chunk_id: 'b' })],
+                  // Two *different* pages. The factory's defaults make two
+                  // citations the same document and the same (absent) page,
+                  // which is now one grouped source rather than two -- and
+                  // this test is about numbering across distinct sources.
+                  citations: [
+                    makeCitation({ chunk_id: 'a', page_number: 1 }),
+                    makeCitation({ chunk_id: 'b', page_number: 2 }),
+                  ],
                 }),
                 makeClaim({
                   text: 'Second claim.',
-                  citations: [makeCitation({ chunk_id: 'c' })],
+                  citations: [makeCitation({ chunk_id: 'c', page_number: 3 })],
                 }),
               ],
             }),

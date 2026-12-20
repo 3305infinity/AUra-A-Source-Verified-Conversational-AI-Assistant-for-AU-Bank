@@ -1,5 +1,7 @@
 import { CornerDownRight } from 'lucide-react'
 
+import type { Language } from '@/lib/api/types'
+
 import type { FollowUp } from './followUps'
 
 /**
@@ -18,7 +20,7 @@ export function FollowUpSuggestions({
   label,
 }: {
   followUps: FollowUp[]
-  onAsk: (question: string) => void
+  onAsk: (question: string, language?: Language) => void
   disabled?: boolean
   label: string
 }) {
@@ -37,7 +39,7 @@ export function FollowUpSuggestions({
               type="button"
               disabled={disabled}
               title={followUp.origin}
-              onClick={() => onAsk(followUp.question)}
+              onClick={() => onAsk(followUp.question, followUp.language)}
               className="rounded-full border border-hairline bg-white px-3 py-1.5 text-xs text-ink transition-colors hover:border-brand-300 hover:bg-brand-50 hover:text-brand-800 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {followUp.question}

@@ -94,26 +94,55 @@ describe('App', () => {
       expect(screen.getByText('No access to your account')).toBeInTheDocument()
     })
 
-    it('offers only the starter questions the corpus returned', async () => {
+    it('names the indexed documents without quoting text out of them', async () => {
+      // The label is a fragment lifted from a retrieved chunk. Against the
+      // live corpus these read "Parameters particulars", "Account" and "5
+      // free transactions in a month" -- rows of a fee table, listed under a
+      // heading that promised documents. The document is what gets named now.
       mockConversationApi({
         corpus: {
           suggestions: [
-            { text: 'Tell me about Annual Fees.', label: 'Annual Fees', source_title: 'Charges' },
+            {
+              text: 'Tell me about Annual Fees.',
+              label: '5 free transactions in a month',
+              source_title: 'Savings accounts — schedule of charges',
+              source_url: 'https://bank.example.com/charges.pdf',
+            },
           ],
         },
       })
       renderApp()
       await waitForReady()
 
-      // Scoped to the chat pane: the sidebar offers the same verified
-      // questions as a browse list, so an unscoped query matches twice.
       const main = within(screen.getByRole('main'))
       await waitFor(() =>
-        expect(main.getByRole('button', { name: /Annual Fees/ })).toBeInTheDocument(),
+        expect(
+          main.getByText('Savings accounts — schedule of charges'),
+        ).toBeInTheDocument(),
       )
-      // Nothing else. The chips are whatever the backend verified against the
-      // indexed corpus, so a question it did not return must not appear.
-      expect(main.queryByRole('button', { name: /Eligibility/ })).not.toBeInTheDocument()
+      expect(main.queryByText('5 free transactions in a month')).not.toBeInTheDocument()
+      expect(main.getByRole('link', { name: /View source/ })).toHaveAttribute(
+        'href',
+        'https://bank.example.com/charges.pdf',
+      )
+    })
+
+    it('does not show a source it has no title for', async () => {
+      // Rather than falling back to the chunk fragment, which is how a table
+      // row ends up presented as the name of a document.
+      mockConversationApi({
+        corpus: {
+          suggestions: [
+            { text: 'Tell me about Annual Fees.', label: 'Parameters particulars', source_title: null },
+          ],
+        },
+      })
+      renderApp()
+      await waitForReady()
+
+      const main = within(screen.getByRole('main'))
+      await waitFor(() => expect(main.getByText('Sources')).toBeInTheDocument())
+      expect(main.queryByText('Parameters particulars')).not.toBeInTheDocument()
     })
 
     it('names the document a starter question came from', async () => {
@@ -248,22 +277,23 @@ describe('App', () => {
       }
     })
 
-    it('sends a suggested prompt verbatim', async () => {
+    it('sends an example conversation verbatim, in its own language', async () => {
       const user = userEvent.setup()
       const api = mockConversationApi({ answers: [makeAssistantResponse()] })
 
       renderApp()
       await waitForReady()
-      // The chip shows the short label; the question sent must be the full
-      // `text` the backend verified, not the label the user happened to read.
+
       const main = within(screen.getByRole('main'))
-      await waitFor(() =>
-        expect(main.getByRole('button', { name: /Annual Fees/ })).toBeInTheDocument(),
-      )
-      await user.click(main.getByRole('button', { name: /Annual Fees/ }))
+      const hindi = 'बचत खाते पर कौन-कौन से सर्विस चार्ज लगते हैं?'
+      await waitFor(() => expect(main.getByText(hindi)).toBeInTheDocument())
+      await user.click(main.getByText(hindi))
 
       await waitFor(() => expect(submissions(api)).toHaveLength(1))
-      expect(submissions(api)[0]!.body?.question).toBe('Tell me about Annual Fees.')
+      // Verbatim, and asked in Hindi rather than in whatever the interface
+      // happened to be set to when it was clicked.
+      expect(submissions(api)[0]!.body?.question).toBe(hindi)
+      expect(submissions(api)[0]!.body?.language).toBe('hi')
     })
   })
 
@@ -976,7 +1006,7 @@ describe('App', () => {
 
       // The label is for the audience; the honesty is in the detail beside it,
       // which must keep saying that nobody signed in.
-      expect(screen.getByText('Demo mode')).toBeInTheDocument()
+      expect(screen.getByText('Local session')).toBeInTheDocument()
       expect(screen.getByText(/Nobody is signed in/)).toBeInTheDocument()
       expect(screen.getByText(/not a real sign-in/)).toBeInTheDocument()
       // There is no session to end, so no control claims otherwise.
