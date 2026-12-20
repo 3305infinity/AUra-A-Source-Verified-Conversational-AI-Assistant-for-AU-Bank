@@ -741,3 +741,77 @@ class TestOperatorDatesWinOverParsedOnes:
             )
         ).scalar_one()
         assert row.effective_date == date(2026, 7, 1)
+
+
+class TestTheImportPathDoesNotDependOnALocalDisk:
+    """The same import, run against object storage instead of a filesystem.
+
+    `importing.py` used to read its bytes back through `open_path(...)`, a
+    method only a filesystem can answer. That one call made the whole supplied-
+    document route require a local disk, and it would have failed in a
+    deployment using S3 — not at startup, but at the moment an operator
+    uploaded a pack of PDFs.
+
+    The S3 client here is a stub, so this is evidence that the *seam* holds,
+    not that AWS works. Nothing in this repository has been run against a real
+    bucket; see `storage/s3.py`.
+    """
+
+    @pytest.fixture
+    def s3_settings(self, admin_settings, monkeypatch):  # type: ignore[no-untyped-def]
+        from app.services.storage.s3 import S3Storage
+        from tests.unit.test_storage_backends import StubS3Client
+
+        # One bucket, shared by every `S3Storage` the app builds. Without
+        # this the pipeline's own instance gets a fresh, empty stub and the
+        # extraction fails for reasons that have nothing to do with the code
+        # under test.
+        bucket = StubS3Client()
+        monkeypatch.setattr(S3Storage, "_build_client", staticmethod(lambda region: bucket))
+        return admin_settings.model_copy(
+            update={"storage_backend": "s3", "s3_bucket": "aura-test-bucket"}
+        )
+
+    async def test_a_supplied_pdf_imports_identically_on_s3(
+        self, app_client_factory, auth_headers, s3_settings, synthetic_pdf
+    ):  # type: ignore[no-untyped-def]
+        import hashlib
+
+        async with app_client_factory(settings=s3_settings) as client:
+            source_id = await _approved_source(client, auth_headers)
+            files, data = _upload(
+                synthetic_pdf, mime="application/pdf", delivery_method="pdf_package"
+            )
+            response = await client.post(
+                f"/api/v1/admin/sources/{source_id}/import",
+                headers=auth_headers(ADMIN),
+                files=files,
+                data=data,
+            )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["outcome"] == "versioned"
+        # The same digest the local backend produces for the same bytes, which
+        # is what stops one document acquiring two version histories depending
+        # on where it was stored.
+        assert body["content_hash"] == hashlib.sha256(synthetic_pdf.read_bytes()).hexdigest()
+
+    async def test_re_importing_on_s3_still_creates_nothing(
+        self, app_client_factory, auth_headers, s3_settings, synthetic_pdf
+    ):  # type: ignore[no-untyped-def]
+        """The incremental path is the one an operator actually re-runs."""
+        async with app_client_factory(settings=s3_settings) as client:
+            source_id = await _approved_source(client, auth_headers)
+            for _ in range(2):
+                files, data = _upload(
+                    synthetic_pdf, mime="application/pdf", delivery_method="pdf_package"
+                )
+                response = await client.post(
+                    f"/api/v1/admin/sources/{source_id}/import",
+                    headers=auth_headers(ADMIN),
+                    files=files,
+                    data=data,
+                )
+                assert response.status_code == 200, response.text
+            assert response.json()["outcome"] == "unchanged"

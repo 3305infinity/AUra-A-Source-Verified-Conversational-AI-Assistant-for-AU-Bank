@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from fastapi import Request
 
-from app.services.storage.local import LocalStorage
+from app.services.storage import StorageBackend
 
 
-def get_storage(request: Request) -> LocalStorage:
+def get_storage(request: Request) -> StorageBackend:
     """Return the storage backend created during lifespan startup."""
     storage = getattr(request.app.state, "storage", None)
     if storage is None:

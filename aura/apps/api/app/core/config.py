@@ -215,6 +215,17 @@ class Settings(BaseSettings):
 
     # --- Uploads -------------------------------------------------------------
     storage_root: Path = Path("./var/storage")
+    #: Where uploaded and crawled bytes live. `local` is the default and the
+    #: only backend with runtime evidence behind it; see `storage/s3.py`.
+    storage_backend: Literal["local", "s3"] = "local"
+    #: Required when `storage_backend` is `s3`. Not a secret — the bucket name
+    #: is not what protects the objects; the bucket policy and the credential
+    #: chain are.
+    s3_bucket: str = ""
+    #: Optional key prefix, so one bucket can hold more than one environment.
+    s3_prefix: str = ""
+    #: Falls back to `bedrock_region`, then to the ambient AWS configuration.
+    s3_region: str = ""
     max_upload_bytes: Annotated[int, Field(ge=1024, le=1_073_741_824)] = 26_214_400
     max_request_bytes: Annotated[int, Field(ge=1024, le=67_108_864)] = 1_048_576
     max_media_upload_bytes: Annotated[int, Field(ge=1024, le=5_368_709_120)] = 209_715_200
@@ -307,6 +318,29 @@ class Settings(BaseSettings):
     crawl_allowlist_path: Path = Path("./config/approved_sources.yaml")
     crawl_user_agent: str = "AUraBot/0.2 (+https://www.au.bank.in; AU Bank knowledge ingestion)"
     crawl_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 20.0
+    #: Extra request headers, as a JSON object of string to string. Exists so
+    #: that a header or token the site owner issues for an authorised sandbox
+    #: can be supplied as configuration rather than as a code change.
+    #:
+    #: SECRET: the values may be credentials. They are never logged — only key
+    #: names appear in logs, and only when a header is rejected.
+    #:
+    #: `User-Agent` and `Cookie` cannot be set here. The crawler identifies
+    #: itself honestly and carries no session state, and a configuration knob
+    #: that could quietly undo either of those is a knob for impersonation.
+    crawl_extra_headers_json: str | None = None
+    #: Ceiling on PDF links inventoried from a single page. A document-library
+    #: page can link hundreds; this bounds one bad page's effect on the queue.
+    crawl_max_pdfs_per_page: Annotated[int, Field(ge=0, le=5_000)] = 300
+    #: Register allowlisted PDFs found on a crawled page as approved sources,
+    #: skipping human review.
+    #:
+    #: Default False, and that default is the point. Approval is the gate that
+    #: decides what AUra is willing to quote as the bank's own words; a link on
+    #: a page is evidence that a document exists, not that a reviewer has
+    #: accepted it. Turning this on narrows the gate to "the allowlist already
+    #: permits this path", which is a deliberate trade, not a default.
+    crawl_auto_approve_allowlisted_pdfs: bool = False
     crawl_connect_timeout_seconds: Annotated[float, Field(gt=0, le=60)] = 5.0
     crawl_max_redirects: Annotated[int, Field(ge=0, le=10)] = 3
     crawl_max_response_bytes: Annotated[int, Field(ge=1024, le=268_435_456)] = 10_485_760
@@ -356,6 +390,11 @@ class Settings(BaseSettings):
     # Rendering is a separate, explicit capability. `disabled` is the default;
     # Playwright is a large install and a headless browser is extra attack
     # surface, so it is opt-in per deployment.
+    #: Below this many characters of extracted text, an HTML 200 is treated as
+    #: a shell whose content arrived via JavaScript, and the renderer is tried
+    #: if one is configured. Chosen well under the length of the shortest real
+    #: AU Bank page so that a genuinely short page is not re-fetched.
+    crawl_min_html_text_chars: Annotated[int, Field(ge=0, le=10_000)] = 200
     web_render_provider: Literal["disabled", "playwright"] = "disabled"
     web_render_timeout_seconds: Annotated[float, Field(gt=0, le=120)] = 30.0
 

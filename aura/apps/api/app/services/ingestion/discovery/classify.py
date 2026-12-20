@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 __all__ = [
+    "CATEGORY_OVERRIDE_RULES",
     "CATEGORY_RULES",
     "EXCLUSION_RULES",
     "MUST_INCLUDE",
@@ -102,6 +103,11 @@ CATEGORY_RULES: tuple[tuple[str, str, str], ...] = (
         "Business lending product page.",
     ),
     (
+        "gold-loan",
+        r"gold-loan",
+        "Gold loan product page.",
+    ),
+    (
         "eligibility-and-documents",
         r"(eligibility|/documents?(/|$)|documentation)",
         "States eligibility criteria or required documents.",
@@ -121,19 +127,36 @@ CATEGORY_RULES: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "terms-and-policies",
-        r"(^tnc(/|$)|terms-and-conditions|privacy|policy|policies|disclosure|consent-for)",
-        "Terms, policy or disclosure document.",
+        # `rbi` is bounded because the bare trigram also sits inside ordinary
+        # words ("orbit", "curbing"); `kyc` and `mitc` do not occur as
+        # substrings of anything else on a banking site, so they stay bare and
+        # keep matching compounds such as "re-kyc" and "ckyc".
+        r"(^tnc(/|$)|terms-and-conditions|privacy|policy|policies|disclosure|consent-for"
+        r"|mitc|kyc|(^|[-/])rbi([-/]|$)|citizens?-charter|fair-practice)",
+        "Terms, policy, regulatory or statutory disclosure document.",
     ),
     (
         "digital-banking",
         r"video-banking|au0101|mobile-banking|internet-banking|digital-banking"
-        r"|upi(/|$)|whatsapp-banking|qr-code",
+        # `net-banking` is deliberately absent. It is a login surface, not a
+        # description of one, and the `login-or-account` exclusion above
+        # catches both spellings before this rule is ever reached.
+        r"|upi(/|$)|whatsapp-banking|qr-code|fastag",
         "Digital banking channel page; describes a published service.",
     ),
     (
         "service-requests",
-        r"^support(/|$)",
+        r"^support(/|$)|(^|[-/])help([-/]|$)|customer-care|contact-us|branch-locator",
         "Customer service / how-do-I page; answers procedural questions.",
+    ),
+    # Definitional reference content. Kept separate from the product pages so
+    # that a reader of the inventory can tell explanatory material apart from
+    # published terms, and so it can be filtered out wholesale if a reviewer
+    # decides an explainer is not an acceptable source for a given question.
+    (
+        "banking-glossary-and-guides",
+        r"glossary|(^|[-/])guides?([-/]|$)|what-is|how-to|full-form|difference-between",
+        "Explains a banking term or procedure; answers 'what is X' questions.",
     ),
     (
         "deposits-other",
@@ -157,7 +180,7 @@ CATEGORY_RULES: tuple[tuple[str, str, str], ...] = (
 EXCLUSION_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "login-or-account",
-        r"netbanking|login|signin|sign-in|/apply-now(/|$)|aadhaar-services",
+        r"net-?banking|login|signin|sign-in|/apply-now(/|$)|aadhaar-services",
         "Login, application or customer-specific entry point.",
     ),
     (
@@ -180,6 +203,36 @@ EXCLUSION_RULES: tuple[tuple[str, str, str], ...] = (
         "interactive-tool",
         r"calculator",
         "Interactive calculator; the numbers live in JavaScript, not in text.",
+    ),
+)
+
+
+#: Narrow carve-outs that readmit a page an exclusion rule would otherwise
+#: drop. Each names the single exclusion class it is allowed to override, so a
+#: carve-out written for one reason cannot quietly readmit a page excluded for
+#: another: a `/blogs/how-to-login` URL still hits `login-or-account`, which is
+#: matched first and is not overridable.
+#:
+#: There is exactly one entry, and it exists because the blog exclusion is too
+#: blunt. "Blog post; opinion and marketing" is the right call for most of the
+#: ~2,000 blog URLs on the site, but it also drops several hundred genuine
+#: glossary explainers ("what is NEFT", "difference between FD and RD") that
+#: are the only published answers to the "explain this banking term" class of
+#: question.
+#:
+#: The safety argument for allowing it: this table decides *inventory
+#: candidacy*, not authority. Nothing here approves a page — approval remains a
+#: separate human gate, and these pages are never auto-approved. The risk being
+#: accepted is that an explainer's illustrative figure ("AMB is typically
+#: ₹5,000") could be quoted as if it were AU Bank's published fee. That is the
+#: same defect class as the navigation-furniture bug, so reviewers must not
+#: approve these pages as sources for rates, fees or policy.
+CATEGORY_OVERRIDE_RULES: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "banking-glossary-and-guides",
+        "blog",
+        r"^blogs?/[^?]*(what-is|how-to|glossary|meaning|full-form|difference-between)",
+        "Definitional explainer on the bank's blog; explanatory, not authoritative.",
     ),
 )
 
@@ -223,6 +276,7 @@ _PRIORITY: dict[str, int] = {
     "home-loan": 22,
     "vehicle-loan": 22,
     "business-loan": 22,
+    "gold-loan": 22,
     "interest-rates": 25,
     "deposits-other": 27,
     "fees-and-charges": 30,
@@ -235,6 +289,11 @@ _PRIORITY: dict[str, int] = {
     "terms-and-policies": 55,
     "service-requests": 60,
     "grievance-redressal": 62,
+    "product-document": 65,
+    # Last of the known categories: explanatory content is the least
+    # authoritative thing in the corpus, so it is crawled only after every
+    # published page has been.
+    "banking-glossary-and-guides": 68,
 }
 
 #: Used for a category the table above has not been taught yet. Mid-range, so
@@ -254,6 +313,10 @@ _CATEGORY_PATTERNS = tuple(
 )
 _EXCLUSION_PATTERNS = tuple(
     (name, re.compile(pattern), reason) for name, pattern, reason in EXCLUSION_RULES
+)
+_OVERRIDE_PATTERNS = tuple(
+    (category, excluded_class, re.compile(pattern), reason)
+    for category, excluded_class, pattern, reason in CATEGORY_OVERRIDE_RULES
 )
 
 
@@ -297,8 +360,24 @@ def priority_for(category: str | None, *, is_pdf: bool = False) -> int:
     return max(0, min(100, base))
 
 
+def _override_for(excluded_class: str, normalized: str) -> tuple[str, str] | None:
+    """Return the carve-out readmitting `normalized`, if one is allowed here.
+
+    Scoped to the exclusion class that actually fired, so a carve-out can only
+    ever undo the one exclusion it was written against.
+    """
+    for category, scope, pattern, reason in _OVERRIDE_PATTERNS:
+        if scope == excluded_class and pattern.search(normalized):
+            return category, reason
+    return None
+
+
 def classify_path(path: str, *, is_pdf: bool = False) -> Classification:
     """Classify a URL path. Exclusions win over categories.
+
+    The one qualification is `CATEGORY_OVERRIDE_RULES`: a carve-out scoped to
+    a single exclusion class can readmit a page that class would drop. See
+    that table for why exactly one exists.
 
     Folds case here as well as in `path_of`, so a caller passing a raw path
     gets the same verdict as one passing a URL. The rules are lower case and a
@@ -307,15 +386,27 @@ def classify_path(path: str, *, is_pdf: bool = False) -> Classification:
     normalized = path.lstrip("/").lower()
 
     for name, pattern, reason in _EXCLUSION_PATTERNS:
-        if pattern.search(normalized):
+        if not pattern.search(normalized):
+            continue
+        carve_out = _override_for(name, normalized)
+        if carve_out is not None:
+            category, carve_reason = carve_out
             return Classification(
-                included=False,
-                category=None,
-                reason=None,
-                exclusion_class=name,
-                exclusion_reason=reason,
-                priority=priority_for(None, is_pdf=is_pdf),
+                included=True,
+                category=category,
+                reason=carve_reason,
+                exclusion_class=None,
+                exclusion_reason=None,
+                priority=priority_for(category, is_pdf=is_pdf),
             )
+        return Classification(
+            included=False,
+            category=None,
+            reason=None,
+            exclusion_class=name,
+            exclusion_reason=reason,
+            priority=priority_for(None, is_pdf=is_pdf),
+        )
 
     for category, pattern, reason in _CATEGORY_PATTERNS:
         if pattern.search(normalized):
@@ -327,6 +418,22 @@ def classify_path(path: str, *, is_pdf: bool = False) -> Classification:
                 exclusion_reason=None,
                 priority=priority_for(category, is_pdf=is_pdf),
             )
+
+    # A PDF that survived every exclusion is kept even when its path says
+    # nothing about its subject. Published PDFs on a bank's site are terms,
+    # rate cards and product documents, and their filenames are frequently
+    # opaque ("/docs/sf-2024-v3.pdf") in a way an HTML path is not — so for
+    # this one content type, "unmatched" would throw away the authoritative
+    # copy of exactly the content the corpus is for.
+    if is_pdf:
+        return Classification(
+            included=True,
+            category="product-document",
+            reason="Published PDF on an approved path; subject not inferable from the path.",
+            exclusion_class=None,
+            exclusion_reason=None,
+            priority=priority_for("product-document", is_pdf=True),
+        )
 
     # Not an error and not a judgement about the page's quality — simply
     # outside the brief. Recorded so the count of "seen but not wanted" is

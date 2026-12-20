@@ -52,7 +52,7 @@ from app.services.ingestion.chrome import strip_page_chrome
 from app.services.ingestion.chunking import Chunk, ChunkingConfig, chunk_extraction
 from app.services.ingestion.extractors.html_document import HTMLDocumentExtractor
 from app.services.ingestion.registry import ExtractorRegistry
-from app.services.storage.local import LocalStorage
+from app.services.storage import StorageBackend, build_storage
 
 logger = get_logger(__name__)
 
@@ -102,7 +102,7 @@ class IngestionPipeline:
         self,
         *,
         session: AsyncSession,
-        storage: LocalStorage,
+        storage: StorageBackend,
         registry: ExtractorRegistry,
         embedder: EmbeddingProvider,
         settings: Settings,
@@ -400,8 +400,7 @@ class IngestionPipeline:
                 error_message="No extractor is registered for this file type.",
             )
 
-        path = self._storage.open_path(document.storage_key)
-        if not path.is_file():
+        if not self._storage.exists(document.storage_key):
             return ExtractionResult(
                 status=ExtractionStatus.FAILED,
                 source_filename=document.original_filename,
@@ -413,7 +412,12 @@ class IngestionPipeline:
         )
 
         try:
-            return extractor.extract(path, original_filename=document.original_filename)
+            # A context manager because the backend may have to materialise a
+            # temporary copy: the extractors stream from disk rather than hold
+            # a whole PDF in memory, so they need a real file, and that file
+            # must not outlive the extraction.
+            with self._storage.local_path(document.storage_key) as path:
+                return extractor.extract(path, original_filename=document.original_filename)
         except Exception as exc:
             # Extractors are contracted not to raise for expected conditions, so
             # reaching here is a genuine bug. Logged with a traceback, reported
@@ -432,7 +436,7 @@ class IngestionPipeline:
 
 
 def build_pipeline(
-    session: AsyncSession, settings: Settings, *, storage: LocalStorage | None = None
+    session: AsyncSession, settings: Settings, *, storage: StorageBackend | None = None
 ) -> IngestionPipeline:
     """Construct a pipeline from settings.
 
@@ -450,7 +454,7 @@ def build_pipeline(
 
     return IngestionPipeline(
         session=session,
-        storage=storage or LocalStorage(settings.storage_root),
+        storage=storage or build_storage(settings),
         registry=build_registry(settings),
         embedder=get_embedding_provider(settings),
         settings=settings,

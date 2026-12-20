@@ -48,7 +48,7 @@ from app.services.ingestion.importing import (
 )
 from app.services.ingestion.web.allowlist import get_allowlist
 from app.services.ingestion.web.urls import InvalidURLError, canonicalize_url
-from app.services.storage.local import LocalStorage
+from app.services.storage import StorageBackend
 from app.services.upload_validation import (
     validate_file_content,
     validate_upload_metadata,
@@ -162,7 +162,7 @@ async def import_supplied_document(
     source_id: uuid.UUID,
     admin: AdminUser,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    storage: Annotated[LocalStorage, Depends(get_storage)],
+    storage: Annotated[StorageBackend, Depends(get_storage)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     queue: CurrentJobQueue,
     file: Annotated[UploadFile, File(description="The supplied PDF, HTML export or data file")],
@@ -235,7 +235,11 @@ async def import_supplied_document(
 
         # Authoritative content check against the bytes on disk. "Official"
         # describes where the file came from, not what is inside it.
-        validate_file_content(storage.open_path(stored.storage_key), validated.family)
+        # `local_path` rather than a path from the backend: the validator
+        # reads the file's first bytes, and on object storage that means a
+        # temporary copy with a defined lifetime.
+        with storage.local_path(stored.storage_key) as stored_path:
+            validate_file_content(stored_path, validated.family)
 
         importer = SuppliedDocumentImporter(session=session, settings=settings, storage=storage)
         result = await importer.import_document(

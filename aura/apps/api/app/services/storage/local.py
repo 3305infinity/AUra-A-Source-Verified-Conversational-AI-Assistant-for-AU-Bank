@@ -17,7 +17,7 @@ Writes are atomic: content goes to a temporary file in the same directory, is
 flushed and fsynced, then `os.replace`d into place. A crash mid-write leaves a
 temp file, never a half-written document that looks complete.
 
-S3 replaces this in a later phase; `StorageBackend` is the seam.
+`StorageBackend` in `base.py` is the seam; `s3.py` is the other implementation.
 """
 
 from __future__ import annotations
@@ -27,39 +27,17 @@ import hashlib
 import os
 import tempfile
 import uuid
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Protocol
 
 from app.core.errors import PayloadTooLargeError
 from app.core.logging import get_logger
+from app.services.storage.base import StoredObject
 
 logger = get_logger(__name__)
 
 # Read size for streaming writes.
 CHUNK_BYTES = 64 * 1024
-
-
-@dataclass(frozen=True, slots=True)
-class StoredObject:
-    storage_key: str
-    size_bytes: int
-    sha256: str
-
-
-class StorageBackend(Protocol):
-    """Blob storage seam. Implemented locally now, by S3 later."""
-
-    async def write_stream(
-        self, stream: AsyncIterator[bytes], *, owner_id: uuid.UUID, max_bytes: int
-    ) -> StoredObject: ...
-
-    def open_path(self, storage_key: str) -> Path: ...
-
-    def delete(self, storage_key: str) -> bool: ...
-
-    def exists(self, storage_key: str) -> bool: ...
 
 
 class LocalStorage:
@@ -107,7 +85,20 @@ class LocalStorage:
         return candidate
 
     def open_path(self, storage_key: str) -> Path:
+        """The file backing a key.
+
+        Not part of `StorageBackend`: only a filesystem can answer it. Kept
+        because local-only callers and tests legitimately want the real path.
+        """
         return self._resolve(storage_key)
+
+    def read_bytes(self, storage_key: str) -> bytes:
+        return self._resolve(storage_key).read_bytes()
+
+    @contextlib.contextmanager
+    def local_path(self, storage_key: str) -> Iterator[Path]:
+        """The stored file itself. Nothing is copied and nothing is cleaned up."""
+        yield self._resolve(storage_key)
 
     def exists(self, storage_key: str) -> bool:
         try:

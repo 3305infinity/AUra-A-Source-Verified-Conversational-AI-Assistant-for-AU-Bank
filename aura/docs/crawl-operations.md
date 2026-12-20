@@ -255,6 +255,11 @@ One of:
    `POST /api/v1/admin/sources/{id}/import`).
 3. **An authorised sandbox egress IP** on the allowlist, if the organisers
    provide one.
+4. **An issued header or token** that whitelists the crawler at the edge.
+   `AURA_CRAWL_EXTRA_HEADERS_JSON` carries it without a code change — see
+   §9. This is for a credential the site owner hands over; it is not a way to
+   look like a browser, and the two headers that would make it one
+   (`User-Agent`, `Cookie`) cannot be set through it.
 
 ### AWS Mumbai sandbox
 
@@ -534,7 +539,64 @@ bank wants crawled are added to the allowlist explicitly.
 | `AURA_CRAWL_REFRESH_MAX_URLS` | `250` | URLs one run will attempt |
 | `AURA_CRAWL_MAX_LINK_DEPTH` | `3` | Link-hops from a seed before harvesting stops |
 | `AURA_CRAWL_RUN_STALE_AFTER_MINUTES` | `60` | When a silent run is reaped |
+| `AURA_CRAWL_MAX_PDFS_PER_PAGE` | `300` | Ceiling on PDFs inventoried from one page |
+| `AURA_CRAWL_AUTO_APPROVE_ALLOWLISTED_PDFS` | `false` | See the warning below |
+| `AURA_CRAWL_MIN_HTML_TEXT_CHARS` | `200` | Below this, an HTML 200 is treated as a shell |
+| `AURA_CRAWL_EXTRA_HEADERS_JSON` | *(empty)* | **Secret.** Extra request headers, as JSON |
 | `AURA_ADMIN_SUBJECTS` | *(empty)* | `issuer\|subject`, comma-separated |
+
+Requests are sent over HTTP/2 when the server offers it over ALPN, with
+`Accept` and `Accept-Language: en-IN,en;q=0.9` alongside the honest user agent.
+These are truthful statements about what the client accepts, not an attempt to
+resemble a browser.
+
+> **`AURA_CRAWL_AUTO_APPROVE_ALLOWLISTED_PDFS` skips human review.** Approval
+> is the gate that decides what AUra will quote as the bank's own words. A link
+> on a page is evidence that a document exists, not a reviewer's decision to
+> accept it. Turning this on narrows the gate to "the allowlist already permits
+> this path". Leave it off unless the allowlist is tight enough to be the whole
+> review.
+
+### Thin-page rendering (off by default)
+
+Some pages return HTTP 200 with an empty body and fill themselves in with
+JavaScript. To the fetcher that is a success; to the corpus it is a blank page.
+When extracted text falls below `AURA_CRAWL_MIN_HTML_TEXT_CHARS` and a renderer
+is configured, the page is re-fetched through a headless browser and extraction
+runs again; `render_fallback_used` is recorded in the version metadata.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AURA_WEB_RENDER_PROVIDER` | `disabled` | `disabled` or `playwright` |
+| `AURA_WEB_RENDER_TIMEOUT_SECONDS` | `30` | Per-page render budget |
+
+Enabling it also needs the browser: `pip install playwright && playwright
+install chromium`. **Playwright is not installed in this repository and the
+fallback has never been exercised against a real browser.** Its decision logic
+is tested with the renderer stubbed; that is evidence the crawl calls it at the
+right moment, not that rendering works.
+
+When rendering is unavailable, a thin page is logged and kept as-is. That is a
+known gap, not a crawl failure — an optional enhancement must not become a
+crawl-stopping dependency. A render that produces *less* text than the raw HTML
+is discarded, so the stored content hash does not depend on whether a browser
+happened to be installed.
+
+### Storage backend
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AURA_STORAGE_BACKEND` | `local` | `local` or `s3` |
+| `AURA_STORAGE_ROOT` | `./var/storage` | Used when the backend is `local` |
+| `AURA_S3_BUCKET` | *(empty)* | Required when the backend is `s3` |
+| `AURA_S3_PREFIX` | *(empty)* | Optional key prefix |
+| `AURA_S3_REGION` | *(empty)* | Falls back to `AURA_BEDROCK_REGION` |
+
+Credentials come from the ambient AWS chain (instance role, container role,
+SSO), never from a variable. **The S3 adapter has never been run against a real
+bucket** — AWS provisioning is deferred for this project — so it has unit
+coverage against a stubbed client and no runtime evidence. Treat it as untested
+until someone has pointed it at one.
 
 ### Search-API discovery (off by default)
 
@@ -651,3 +713,21 @@ document for unchanged content.
 8. **Conditional requests are unverified against AU Bank**, for the same
    reason as everything else here: the 403 arrives before any `ETag` can. The
    304 path is covered end to end against mocked responses.
+9. **The Playwright fallback has never driven a real browser.** Playwright is
+   not installed here and the provider is opt-in. The decision to call it —
+   the text threshold, the unavailable case, the discard of an unhelpful
+   render — is covered with the renderer stubbed. Whether Chromium renders
+   AU Bank's pages correctly is unknown.
+10. **The S3 storage backend has never seen a real bucket.** AWS provisioning
+    is deferred. `tests/unit/test_storage_backends.py` exercises the adapter
+    against a stub, and `tests/api/test_supplied_import.py` runs a full
+    supplied-document import through it, which proves the *seam* holds — not
+    that AWS works.
+11. **Blog explainers are inventoried but are not authoritative.** The
+    `banking-glossary-and-guides` carve-out readmits ~297 definitional blog
+    URLs that the blog exclusion would drop, because "what is NEFT" is a
+    question the bank answers only there. They are a separate category
+    precisely so a reviewer can refuse them wholesale, and they must not be
+    approved as sources for rates, fees or policy: an explainer's illustrative
+    figure quoted as a published charge is the same defect class as the
+    navigation-furniture bug.

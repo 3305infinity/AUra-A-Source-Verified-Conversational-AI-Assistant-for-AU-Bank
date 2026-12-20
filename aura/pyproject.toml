@@ -27,6 +27,9 @@ dependencies = [
     "pgvector==0.3.6",
     "pyjwt[crypto]==2.10.1",
     "httpx==0.28.1",
+    # HTTP/2 for the crawler. httpx needs this present to offer h2 over ALPN;
+    # without it `http2=True` raises at client construction.
+    "h2==4.1.0",
     "python-multipart==0.0.20",
     "structlog==24.4.0",
     # NOTE: no libmagic binding. Content sniffing is implemented from an

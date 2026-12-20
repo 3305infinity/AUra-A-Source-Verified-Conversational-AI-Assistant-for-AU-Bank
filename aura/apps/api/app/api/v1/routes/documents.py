@@ -58,7 +58,7 @@ from app.schemas.job import (
     ProcessingErrorRead,
 )
 from app.services.ingestion.jobs.submission import submit_document_ingest
-from app.services.storage.local import LocalStorage
+from app.services.storage import StorageBackend
 from app.services.upload_validation import (
     validate_file_content,
     validate_upload_metadata,
@@ -88,7 +88,7 @@ async def _iter_upload(upload: UploadFile) -> AsyncIterator[bytes]:
 async def upload_document(
     user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    storage: Annotated[LocalStorage, Depends(get_storage)],
+    storage: Annotated[StorageBackend, Depends(get_storage)],
     settings: Annotated[Settings, Depends(get_app_settings)],
     queue: CurrentJobQueue,
     file: Annotated[UploadFile, File(description="The document to ingest")],
@@ -125,7 +125,11 @@ async def upload_document(
             raise ValidationError("The uploaded file is empty.")
 
         # Authoritative content check, against the bytes actually on disk.
-        validate_file_content(storage.open_path(stored.storage_key), validated.family)
+        # `local_path` rather than a path from the backend: the validator
+        # reads the file's first bytes, and on object storage that means a
+        # temporary copy with a defined lifetime.
+        with storage.local_path(stored.storage_key) as stored_path:
+            validate_file_content(stored_path, validated.family)
 
         repo = DocumentRepository(session)
         duplicate = await repo.find_duplicate(user.id, stored.sha256)
@@ -349,7 +353,7 @@ async def delete_document(
     document_id: uuid.UUID,
     user: CurrentUser,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    storage: Annotated[LocalStorage, Depends(get_storage)],
+    storage: Annotated[StorageBackend, Depends(get_storage)],
 ) -> DocumentDeleteResponse:
     """Delete one document and everything derived from it.
 

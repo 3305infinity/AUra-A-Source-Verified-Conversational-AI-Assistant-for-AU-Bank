@@ -54,8 +54,14 @@ class TestClassification:
         assert verdict.reason
 
     def test_an_excluded_url_always_carries_a_reason(self):
-        """The database enforces this too, but the reason is written here."""
-        verdict = classify_url("https://www.au.bank.in/blogs/how-to-save")
+        """The database enforces this too, but the reason is written here.
+
+        The sample was `/blogs/how-to-save` until the glossary carve-out was
+        added, which readmits "how to" explainers by design. Repointed at a
+        lifestyle post, which is what the blog exclusion is actually for; the
+        invariant being asserted is unchanged.
+        """
+        verdict = classify_url("https://www.au.bank.in/blogs/top-5-travel-destinations")
         assert not verdict.included
         assert verdict.exclusion_class == "blog"
         assert verdict.exclusion_reason
@@ -194,3 +200,87 @@ class TestLinkAndPdfDiscovery:
         html = '<a href="/service-fee#a">A</a><a href="/service-fee#b">B</a>'
         links = extract_links(html, page_url=self.PAGE)
         assert len(links) == 1
+
+
+class TestBroadenedCoverage:
+    """The categories added to reach high-value pages the inventory was missing.
+
+    The module docstring above declines to test that each category regex
+    matches the string it was written from, and that still holds. These tests
+    earn their place for a different reason: each one is a *precedence*
+    decision, where the answer is not visible from reading either rule alone.
+    A regulatory page has to beat nothing, but a glossary blog post has to beat
+    the blog exclusion, and a login page has to beat the carve-out that
+    readmitted that blog post.
+    """
+
+    def _category(self, url: str) -> str | None:
+        return classify_url(f"https://www.au.bank.in{url}").category
+
+    def _included(self, url: str) -> bool:
+        return classify_url(f"https://www.au.bank.in{url}").included
+
+    def test_statutory_disclosures_are_collected(self):
+        """MITC, KYC and the citizens' charter are published obligations.
+
+        They answer "what are the terms" questions directly, and a corpus that
+        omits them has to guess at exactly the content the bank is required to
+        state plainly.
+        """
+        for path in ("/mitc", "/kyc-documents", "/citizens-charter", "/fair-practice-code"):
+            assert self._category(path) == "terms-and-policies", path
+
+    def test_rbi_is_matched_as_a_word_not_as_three_letters(self):
+        """`rbi` is a trigram inside ordinary words, so the rule is bounded."""
+        assert self._category("/rbi/guidelines") == "terms-and-policies"
+        assert self._category("/curbing-fraud-tips") != "terms-and-policies"
+
+    def test_the_ways_to_reach_the_bank_are_collected(self):
+        for path in ("/customer-care", "/contact-us", "/branch-locator"):
+            assert self._category(path) == "service-requests", path
+
+    def test_products_that_had_no_category_now_have_one(self):
+        assert self._category("/personal-banking/gold-loan") == "gold-loan"
+        assert self._category("/fastag") == "digital-banking"
+
+    def test_a_definitional_blog_post_survives_the_blog_exclusion(self):
+        """The one carve-out, and the reason it exists.
+
+        "What is NEFT" is a question the bank answers only on its blog. The
+        exclusion is still right about the other ~1,760 blog URLs; it was just
+        too blunt to tell an explainer apart from a lifestyle piece.
+        """
+        for path in (
+            "/blogs/what-is-neft",
+            "/blogs/difference-between-fd-and-rd",
+            "/blogs/how-to-open-a-fixed-deposit",
+        ):
+            assert self._category(path) == "banking-glossary-and-guides", path
+
+    def test_an_ordinary_blog_post_is_still_excluded(self):
+        """The carve-out must not become a general readmission of the blog."""
+        result = classify_url("https://www.au.bank.in/blogs/top-5-travel-destinations")
+        assert not result.included
+        assert result.exclusion_class == "blog"
+
+    def test_the_carve_out_cannot_readmit_a_login_page(self):
+        """Scoping, not ordering, is what makes the carve-out safe.
+
+        `/blogs/how-to-login-to-netbanking` matches the glossary pattern. It
+        stays out because the carve-out is allowed to override the blog
+        exclusion and nothing else, so the `login-or-account` match stands.
+        """
+        result = classify_url("https://www.au.bank.in/blogs/how-to-login-to-netbanking")
+        assert not result.included
+        assert result.exclusion_class == "login-or-account"
+
+    def test_the_excluded_entry_points_stay_excluded(self):
+        """The three the brief names, plus the spelling the old rule missed."""
+        for path in ("/login", "/netbanking", "/net-banking", "/personal-banking/apply-now"):
+            assert not self._included(path), path
+
+    def test_explanatory_content_is_crawled_after_published_content(self):
+        """Priority is the tie-break that keeps a blog behind a rate card."""
+        glossary = classify_url("https://www.au.bank.in/blogs/what-is-neft")
+        rate_card = classify_url("https://www.au.bank.in/interest-rates")
+        assert glossary.priority > rate_card.priority

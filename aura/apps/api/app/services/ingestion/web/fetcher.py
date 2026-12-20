@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import threading
 import time
 from dataclasses import dataclass, field
@@ -172,6 +173,56 @@ class ConditionalValidators:
         source = headers or {}
         lowered = {key.lower(): value for key, value in source.items()}
         return cls(etag=lowered.get("etag"), last_modified=lowered.get("last-modified"))
+
+
+#: Headers configuration may never set. `User-Agent` is how AUra identifies
+#: itself to a site owner and `Cookie` is session state the crawler is built
+#: not to carry; a setting that could override either is a setting for
+#: pretending to be something else.
+_PROTECTED_HEADERS = frozenset({"user-agent", "cookie"})
+
+
+def parse_extra_headers(raw: str | None) -> dict[str, str]:
+    """Parse the configured extra request headers.
+
+    Returns an empty mapping for anything malformed rather than raising: a
+    typo in an operator's environment should cost the crawl its optional
+    header, not the whole run.
+
+    **No value from this setting is ever logged.** The values are the reason
+    the setting exists — an issued token — so the warnings below name the
+    rejected key and nothing else.
+    """
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logger.warning("crawl.extra_headers.unparsable", reason="not valid JSON")
+        return {}
+    if not isinstance(parsed, dict):
+        logger.warning("crawl.extra_headers.unparsable", reason="not a JSON object")
+        return {}
+
+    headers: dict[str, str] = {}
+    for key, value in parsed.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            logger.warning("crawl.extra_headers.rejected", reason="non-string entry")
+            continue
+        name = key.strip()
+        if not name:
+            continue
+        if name.lower() in _PROTECTED_HEADERS:
+            logger.warning("crawl.extra_headers.rejected", header=name, reason="protected")
+            continue
+        # A newline in a header value is request splitting, not a header.
+        if "\n" in value or "\r" in value or "\n" in name or "\r" in name:
+            logger.warning("crawl.extra_headers.rejected", header=name, reason="illegal newline")
+            continue
+        headers[name] = value
+    if headers:
+        logger.info("crawl.extra_headers.loaded", headers=sorted(headers))
+    return headers
 
 
 def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
@@ -461,18 +512,24 @@ class WebFetcher:
                 await http.aclose()
 
     def _build_client(self) -> httpx.AsyncClient:
+        headers = {
+            "User-Agent": self._settings.crawl_user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9",
+            "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
+        }
+        headers.update(parse_extra_headers(self._settings.crawl_extra_headers_json))
         return httpx.AsyncClient(
             timeout=httpx.Timeout(
                 self._settings.crawl_timeout_seconds,
                 connect=self._settings.crawl_connect_timeout_seconds,
             ),
+            # Negotiated, not forced: httpx falls back to HTTP/1.1 when the
+            # server does not offer h2 over ALPN. Enabled because sending
+            # HTTP/1.1 to a modern CDN is itself an oddity worth not having.
+            http2=True,
             # Redirects are followed by hand so every hop is re-validated.
             follow_redirects=False,
-            headers={
-                "User-Agent": self._settings.crawl_user_agent,
-                "Accept": "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9",
-                "Accept-Language": "en-IN,en;q=0.9,hi;q=0.8",
-            },
+            headers=headers,
             # No cookie persistence: a crawl must not accumulate session state.
             cookies=None,
         )

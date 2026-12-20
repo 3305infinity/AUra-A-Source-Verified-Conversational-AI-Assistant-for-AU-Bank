@@ -37,9 +37,10 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,13 +53,14 @@ from app.db.models import (
     Document,
     ProcessingStatus,
     Source,
+    SourceType,
 )
 from app.repositories.documents import DocumentRepository
 from app.repositories.inventory import DiscoveredUrlRepository
 from app.repositories.source_versions import CrawlRunRepository
 from app.repositories.sources import SourceRepository
 from app.services.ingestion.discovery.inventory import sync_links
-from app.services.ingestion.discovery.links import extract_links
+from app.services.ingestion.discovery.links import DiscoveredLink, extract_links
 from app.services.ingestion.normalization import content_fingerprint
 from app.services.ingestion.pipeline import build_pipeline
 from app.services.ingestion.versioning import ChangeDecision, VersioningService
@@ -70,9 +72,30 @@ from app.services.ingestion.web.fetcher import (
     FetchResult,
     WebFetcher,
 )
-from app.services.storage.local import LocalStorage
+from app.services.ingestion.web.renderer import (
+    RenderFailedError,
+    RenderRefusedError,
+    RenderUnavailableError,
+    render_page,
+    rendering_available,
+)
+from app.services.storage import StorageBackend, build_storage
 
 logger = get_logger(__name__)
+
+
+def _title_for_pdf(canonical_url: str, anchor_text: str | None) -> str:
+    """A human-readable title for an auto-registered PDF source.
+
+    Prefers the anchor text the page used, because that is what a reader of
+    the site saw; falls back to the filename, which is at least stable.
+    """
+    label = (anchor_text or "").strip()
+    if label:
+        return label[:255]
+    name = urlsplit(canonical_url).path.rsplit("/", 1)[-1]
+    return (name or canonical_url)[:255]
+
 
 #: Content types parsed as HTML. Mirrors `FetchResult.is_html`, and is the
 #: switch that selects normalised-text hashing over raw-byte hashing.
@@ -253,12 +276,12 @@ class CrawlService:
         session: AsyncSession,
         settings: Settings,
         fetcher: WebFetcher | None = None,
-        storage: LocalStorage | None = None,
+        storage: StorageBackend | None = None,
     ) -> None:
         self._session = session
         self._settings = settings
         self._fetcher = fetcher or WebFetcher(settings)
-        self._storage = storage or LocalStorage(settings.storage_root)
+        self._storage = storage or build_storage(settings)
         self._sources = SourceRepository(session)
         self._runs = CrawlRunRepository(session)
         self._versioning = VersioningService(session)
@@ -377,6 +400,12 @@ class CrawlService:
             await self._session.commit()
             raise
 
+        # -- render fallback ----------------------------------------------
+        # Before harvesting, because a shell page hides its navigation in the
+        # same JavaScript that hides its text: rendering first means links are
+        # harvested from the fuller document.
+        fetched, render_fallback_used = await self._maybe_render(fetched)
+
         # -- harvest links ------------------------------------------------
         # Done before extraction, because it depends only on the fetched bytes
         # and should still happen for a page whose text extraction later turns
@@ -446,6 +475,11 @@ class CrawlService:
                 "last-modified": fetched.headers.get("last-modified"),
                 "redirects": list(fetched.redirects),
                 "delivery": "crawl",
+                # Recorded so an operator can tell which stored pages depend
+                # on the renderer being available. `CrawlRun` has no metadata
+                # column, and adding one for a boolean is not worth a
+                # migration when this row is written by the same crawl.
+                "render_fallback_used": render_fallback_used,
                 **extraction.metadata,
             },
         )
@@ -577,19 +611,78 @@ class CrawlService:
         if not links:
             return
 
+        # `extract_links` already de-duplicates by canonical URL, so the cap
+        # counts distinct documents rather than repeated links to one.
+        pdfs = [link for link in links if link.is_pdf]
+        cap = self._settings.crawl_max_pdfs_per_page
+        if len(pdfs) > cap:
+            logger.warning(
+                "crawl_pdf_cap_reached",
+                url=fetched.final_url,
+                found=len(pdfs),
+                cap=cap,
+            )
+            pdfs = pdfs[:cap]
+            links = [link for link in links if not link.is_pdf] + pdfs
+
         report = await sync_links(
             DiscoveredUrlRepository(self._session),
             links,
             owner_id=source.owner_id,
             depth=depth,
         )
+        approved = await self._auto_approve_pdfs(source, pdfs)
         logger.info(
             "crawl_links_harvested",
             depth=depth,
             seen=report.seen,
             created=report.created,
             pdfs=report.pdfs,
+            auto_approved=approved,
         )
+
+    async def _auto_approve_pdfs(self, source: Source, pdfs: list[DiscoveredLink]) -> int:
+        """Register allowlisted PDFs as approved, crawlable sources.
+
+        Off unless `crawl_auto_approve_allowlisted_pdfs` is set — see that
+        setting for why the default is the safe one. Even when on, the
+        allowlist is re-checked here rather than trusted from discovery: the
+        inventory records what was *seen*, and only the allowlist decides what
+        may be fetched.
+
+        `crawl_enabled` is set together with approval because a source that is
+        approved but not enabled would be registered and then never fetched,
+        which is the shape of a silent gap rather than a safe default.
+        """
+        if not self._settings.crawl_auto_approve_allowlisted_pdfs or not pdfs:
+            return 0
+
+        # The fetcher's own allowlist, not a freshly loaded one: this must be
+        # the same list that will govern the fetch, or a source could be
+        # registered as approved and then refused at crawl time.
+        allowlist = self._fetcher.allowlist
+        sources = SourceRepository(self._session)
+        created = 0
+        for link in pdfs:
+            canonical = link.canonical_url
+            if not allowlist.allows(canonical):
+                continue
+            if await sources.find_by_url(source.owner_id, canonical) is not None:
+                continue
+            await sources.create(
+                owner_id=source.owner_id,
+                title=_title_for_pdf(canonical, link.anchor_text),
+                source_type=SourceType.PDF_PUBLICATION,
+                canonical_url=canonical,
+                approval_status=ApprovalStatus.APPROVED,
+                domain=urlsplit(canonical).hostname,
+                crawl_enabled=True,
+                crawl_frequency_hours=source.crawl_frequency_hours,
+            )
+            created += 1
+        if created:
+            logger.info("crawl_pdfs_auto_approved", count=created, found_on=source.canonical_url)
+        return created
 
     async def _inventory_row(self, source: Source) -> DiscoveredUrl | None:
         """The inventory row this source was promoted from, if there is one."""
@@ -616,6 +709,94 @@ class CrawlService:
             last_modified=active.version_metadata.get("last-modified"),
         )
         return validators or None
+
+    def _html_text_length(self, fetched: FetchResult) -> int:
+        """Characters of extractable text in an HTML response."""
+        from app.services.ingestion.extractors.text import decode_bytes
+        from app.services.ingestion.web.html import extract_html
+
+        html, _encoding, _lossy = decode_bytes(fetched.content)
+        extraction = extract_html(
+            html,
+            source_url=fetched.final_url,
+            crawled_at=fetched.fetched_at.isoformat(),
+        )
+        return len(extraction.text.strip())
+
+    async def _maybe_render(self, fetched: FetchResult) -> tuple[FetchResult, bool]:
+        """Re-fetch through a headless browser when the HTML is a shell.
+
+        Some pages return HTTP 200 with a near-empty body and fill themselves
+        in with JavaScript. To the fetcher that is a success; to the corpus it
+        is a blank page. The signal used is the extracted text length, not the
+        byte size, because a shell can carry kilobytes of inline script.
+
+        This is a fallback, never the default path: rendering is opt-in via
+        `AURA_WEB_RENDER_PROVIDER` and costs a browser launch. When it is not
+        configured the thin page is reported and kept as-is — an unrendered
+        page is a known gap, whereas a crash here would lose the whole run.
+
+        Returns the result to carry forward and whether rendering was used.
+        """
+        if not fetched.is_html or not fetched.content:
+            return fetched, False
+        threshold = self._settings.crawl_min_html_text_chars
+        if threshold <= 0:
+            return fetched, False
+        text_chars = self._html_text_length(fetched)
+        if text_chars >= threshold:
+            return fetched, False
+
+        available, reason = rendering_available(self._settings)
+        if not available:
+            logger.warning(
+                "crawl.render.unavailable",
+                url=fetched.final_url,
+                text_chars=text_chars,
+                threshold=threshold,
+                reason=reason,
+            )
+            return fetched, False
+
+        try:
+            rendered = await render_page(fetched.final_url, self._settings)
+        except (RenderUnavailableError, RenderRefusedError, RenderFailedError) as exc:
+            logger.warning(
+                "crawl.render.failed",
+                url=fetched.final_url,
+                text_chars=text_chars,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return fetched, False
+
+        content = rendered.html.encode("utf-8")
+        candidate = replace(
+            fetched,
+            content=content,
+            byte_size=len(content),
+            raw_sha256=hashlib.sha256(content).hexdigest(),
+        )
+        rendered_chars = self._html_text_length(candidate)
+        if rendered_chars <= text_chars:
+            # Rendering did not help. Keeping the original means the stored
+            # bytes still match what an unrendered re-crawl would fetch, so
+            # change detection does not flap with the renderer's availability.
+            logger.warning(
+                "crawl.render.no_improvement",
+                url=fetched.final_url,
+                text_chars=text_chars,
+                rendered_chars=rendered_chars,
+            )
+            return fetched, False
+
+        logger.info(
+            "crawl.render.used",
+            url=fetched.final_url,
+            text_chars=text_chars,
+            rendered_chars=rendered_chars,
+            truncated=rendered.truncated,
+        )
+        return candidate, True
 
     def _extract(self, fetched: FetchResult) -> ContentFingerprint | None:
         """Fingerprint fetched bytes. Shared with the supplied-file import."""

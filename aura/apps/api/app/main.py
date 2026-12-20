@@ -45,7 +45,7 @@ from app.core.widget_cors import WidgetCORSMiddleware
 from app.db.session import dispose_engine, init_engine
 from app.services.health.probes import EmbeddingReadinessProbe, redis_required
 from app.services.ingestion.jobs.queue import build_job_queue
-from app.services.storage.local import LocalStorage
+from app.services.storage import build_storage
 
 logger = get_logger(__name__)
 
@@ -120,7 +120,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     init_engine(settings)
 
     app.state.settings = settings
-    app.state.storage = LocalStorage(settings.storage_root)
+    app.state.storage = build_storage(settings)
 
     # Built once per process. Respect an injected queue (tests supply an inline
     # one bound to the test session) for the same reason as the verifier below.

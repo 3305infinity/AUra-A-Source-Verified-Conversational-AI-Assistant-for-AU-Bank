@@ -58,7 +58,7 @@ from app.services.ingestion.crawl import fingerprint_content, precheck_source
 from app.services.ingestion.jobs.base import JobQueue
 from app.services.ingestion.jobs.submission import submit_document_ingest
 from app.services.ingestion.versioning import VersioningService
-from app.services.storage.local import LocalStorage, StoredObject
+from app.services.storage import StorageBackend, StoredObject
 from app.services.upload_validation import ValidatedUpload
 
 logger = get_logger(__name__)
@@ -158,7 +158,7 @@ class SuppliedDocumentImporter:
         *,
         session: AsyncSession,
         settings: Settings,
-        storage: LocalStorage,
+        storage: StorageBackend,
     ) -> None:
         self._session = session
         self._settings = settings
@@ -182,7 +182,7 @@ class SuppliedDocumentImporter:
         assert source.canonical_url is not None  # guaranteed by precheck_source
         origin_url = provenance.origin_url or source.canonical_url
 
-        content = await asyncio.to_thread(self._storage.open_path(stored.storage_key).read_bytes)
+        content = await asyncio.to_thread(self._storage.read_bytes, stored.storage_key)
         fingerprint = fingerprint_content(
             content,
             content_type=validated.effective_mime,
