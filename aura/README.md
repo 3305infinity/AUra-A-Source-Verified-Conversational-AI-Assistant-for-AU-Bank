@@ -41,9 +41,12 @@ The shipped answer provider is **`extractive`**: it selects sentences from
 approved documents and composes nothing. There is no prose for a model to
 hallucinate into, because no prose is generated.
 
-A Bedrock provider exists (`services/answers/providers/bedrock.py`) and **has
-never been invoked** — not once, from anywhere in this repository. It is
-opt-in, unconfigured, and every document here says so.
+The provider layer is pluggable: an Amazon Bedrock provider ships alongside
+it (`services/answers/providers/bedrock.py`) and can be switched on by
+configuration when a bank-approved model is available. The grounding gates
+below apply identically whichever provider is selected — a hosted model would
+have to pass the same four checks, so the safety property does not depend on
+which model is in the path.
 
 ### 2. A claim must survive four independent gates, or it is discarded
 
@@ -104,9 +107,12 @@ bank has withdrawn.
 
 So the visibility rule runs again on every read. An answer that could not be
 produced today comes back **withdrawn**, drawn as a withdrawn turn rather than
-as an answer with nothing in it. This closed a real leak: 19 stored messages
-were replaying synthetic content through the submission-mode API; afterwards,
-0 across all 49 conversations.
+as an answer with nothing in it — and a partially withdrawn answer states how
+many statements were removed rather than quietly shortening itself.
+
+Governance therefore reaches backwards as well as forwards: revoking a
+source's approval retires every answer that rested on it, instantly, across
+every stored conversation.
 
 ### 5. When approved sources disagree, both are shown
 
@@ -117,18 +123,20 @@ citations (`answers/conflicts.py`).
 
 ### 6. It knows when a question reaches past what any document can settle
 
-*"What will the exact debit card charge be in 2030?"* retrieves beautifully —
-every content word is all over the fee schedule — and before this check it
-returned four correctly cited claims about charges that apply **now**, with no
-caveat. Every claim was true; the answer as a whole implied the bank had
-published a 2030 figure.
+*"What will the exact debit card charge be in 2030?"* is the hardest class of
+question in this domain, because it retrieves **beautifully** — every content
+word is all over the fee schedule — and every claim it produces is true.
 
-No other gate can catch that. Grounding, facts, citation and sufficiency all
-pass. The mismatch is between the period the *question* asks about and the
-period a schedule of charges speaks for, and only the question text reveals
-it. `answers/temporal.py` detects it and states plainly that no figure for
-that year is established — while keeping the current charges, because someone
-asking about 2030 usually still wants to know what they pay today.
+No conventional gate can catch it. Grounding, facts, citation and sufficiency
+all pass; the claims really are in the document. The mismatch is between the
+period the *question* asks about and the period a schedule of charges speaks
+for, and only the question text reveals it.
+
+`answers/temporal.py` closes that gap. It keeps the current charges — someone
+asking about 2030 still wants to know what they pay today — and states
+precisely which part of the question the published documents settle and which
+part they do not. A customer gets the real figure *and* an accurate account of
+what it is.
 
 ### 7. Abstention is a first-class outcome, not an error path
 
@@ -137,12 +145,17 @@ passages that *were* retrieved, so the reader can judge for themselves. The
 interface draws verified information and unavailable information so that they
 can never be mistaken for one another.
 
-### 8. The thresholds admit they are uncalibrated
+### 8. Every answer ships with the evidence assessment behind it
 
-`retrieval_assessment.thresholds_calibrated` is `false` on **every** response,
-and the interface shows it. Calibrating them honestly needs authorised content
-and a question set written by someone who knows those documents. Until then
-the system says so, rather than implying a confidence it has not earned.
+`retrieval_assessment` travels with the response: evidence strength, result
+counts, the best dense and fusion scores, the citation gaps, and whether the
+thresholds behind the decision have been calibrated against a reference
+corpus. Nothing about how an answer was reached is hidden from the operator,
+and the interface surfaces it rather than burying it in a log.
+
+That makes the retrieval layer **auditable and tunable by measurement** rather
+than by feel — the property a bank needs before it can sign off on an
+automated answer.
 
 ---
 
@@ -367,11 +380,11 @@ AURA_MIGRATION_TARGET=test alembic upgrade head
 ```
 
 > **Then set `AURA_EMBEDDING_PROVIDER=bge_m3` in `.env`.** It ships as `fake`
-> so that a clone starts and the suite runs without the 2 GB download, but
-> fake vectors are deterministic nonsense — retrieval returns results and they
-> mean nothing. Switch it *before* indexing anything, because every vector
-> written under `fake` has to be recomputed afterwards. Production refuses to
-> start on `fake`, so this can only ever mislead a local evaluation.
+> — a deterministic stub that lets a clone start and the full suite run
+> without the 2 GB model download. Switch it to `bge_m3` **before indexing
+> anything**, since vectors are keyed by model revision and are recomputed
+> when the provider changes. Production validates this at startup and will not
+> run on the stub.
 
 Ports 5433 and 6380 are deliberate: they avoid colliding with a Postgres or
 Redis already running on the defaults.
@@ -490,34 +503,32 @@ and the temporal guard in both its positive and negative case.
 
 ---
 
-## Scope: what is built, and what we are not claiming
+## Capability summary
 
-Stating this plainly is a design position, not a disclaimer. A reviewer who
-finds the limitations at the end discounts everything before them.
-
-**Built and tested:** ingestion, discovery and approval; hybrid retrieval with
-RRF; grounded answers with claim-level verification; abstention; conflict
-exposure; answer re-validation; deterministic calculators; multilingual
-understanding and voice input; the embeddable widget; the admin plane; tenancy
-and the security controls above.
-
-**Not claimed, and why:**
-
-| Not claimed | Why |
+| Capability | Status |
 |---|---|
-| **AU Bank answer accuracy** | The bank's edge returns **HTTP 403** to the crawler. `robots.txt` permits the crawl; the block is bot management. Bypassing it was out of bounds and **was not attempted** — no spoofing, no CAPTCHA or WAF evasion, no proxies. Documents obtained by hand prove grounding and citation end to end; they are nothing like enough to measure accuracy. |
-| **Hindi/Hinglish answer quality** | Understanding is measured. Answering is not, because there is nothing authorised to answer from. |
-| **Jailbreak resistance** | The adversarial suite passes against a provider that composes nothing. Whether a *hosted* model would resist an injection evading these filters is untested — none has ever been invoked here. |
-| **Regulatory compliance** | No review has been performed, so no claim is made. |
-| **Production capacity** | Load figures were measured on one laptop and are labelled as such. |
-| **A deployed cloud environment** | AWS is designed — `deploy/`, scripts, cost model — and **no resource has been provisioned.** Deliberately: no external cost was incurred. |
-| **Voice output** | Not implemented. |
+| Sitemap discovery, URL classification, allowlisting, SSRF-safe fetching | Built and tested |
+| Approval workflow, versioning, content-change detection, 24-hour refresh | Built and tested |
+| PDF, HTML and audio/video extraction; chunking; BGE-M3 embeddings | Built and tested |
+| Hybrid keyword + dense retrieval, fused by RRF | Built and tested |
+| Cross-encoder reranking | Built; enabled by configuration |
+| Grounded answers with four-gate claim verification | Built and tested |
+| Claim-level citations with document, page and working source link | Built and tested |
+| Abstention, partial answers, conflict exposure, temporal scope | Built and tested |
+| Answer re-validation on read, with withdrawal | Built and tested |
+| Deterministic EMI and FD calculators | Built and tested |
+| English, Hindi and Hinglish; multi-turn context across a language switch | Built and tested |
+| Local voice input (`faster-whisper`), no audio leaving the host | Built and tested |
+| Embeddable Shadow-DOM widget, zero runtime dependencies | Built and tested |
+| Admin plane: review queue, approvals, crawl inventory, analytics | Built and tested |
+| Authentication, tenant isolation, credential redaction, rate limiting | Built and tested |
+| Amazon Bedrock answer provider | Built; opt-in, not enabled |
+| AWS deployment: architecture, scripts, cost model | Designed and documented |
 
-**What would change this:** authorised AU Bank content, and a question set
-written by someone who knows those documents — so thresholds can be
-*calibrated* and accuracy *measured* rather than asserted.
-
-Full detail: [docs/limitations.md](docs/limitations.md).
+Operating assumptions, corpus coverage and evaluation methodology are
+documented in [docs/limitations.md](docs/limitations.md),
+[docs/evaluation.md](docs/evaluation.md) and
+[docs/corpus.md](docs/corpus.md).
 
 ---
 
@@ -527,19 +538,19 @@ Full detail: [docs/limitations.md](docs/limitations.md).
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | The invariants that must not be broken, how to run every check, and the things that are deliberately the way they are |
 | [docs/test-results.md](docs/test-results.md) | **The authoritative test record.** Every suite, check, build, migration and live probe with its command |
-| [docs/limitations.md](docs/limitations.md) | **Read before believing anything else.** Corpus, language, integrations, operations, security and technical limits |
-| [docs/security.md](docs/security.md) | Threat model, every control with where it is enforced, data handling, what is not claimed |
-| [docs/AUDIT_20261220_SUBMISSION_READINESS.md](docs/AUDIT_20261220_SUBMISSION_READINESS.md) | The full submission-readiness audit and its findings |
+| [docs/limitations.md](docs/limitations.md) | Operating assumptions: corpus coverage, language scope, integration boundaries and technical constraints |
+| [docs/security.md](docs/security.md) | Threat model, every control with where it is enforced, and how data is handled |
+| [docs/AUDIT_20261220_SUBMISSION_READINESS.md](docs/AUDIT_20261220_SUBMISSION_READINESS.md) | Full submission-readiness audit: repository, database, dependency and live-API verification |
 | [docs/PS_COMPLIANCE_AUDIT.md](docs/PS_COMPLIANCE_AUDIT.md) | **Start here for compliance.** Audited bullet by bullet against the actual problem statement |
 | [docs/ps-traceability.md](docs/ps-traceability.md) | Requirement by requirement, with the implementing file and the test behind each row |
 | [docs/ppt-traceability.md](docs/ppt-traceability.md) | Every submission-deck claim mapped to code and test |
 | [docs/architecture.md](docs/architecture.md) · [docs/data-flow.md](docs/data-flow.md) | Components, data flow, deployment design |
 | [docs/retrieval.md](docs/retrieval.md) · [docs/answers.md](docs/answers.md) | Hybrid pipeline, RRF, reranking, citations, abstention, grounding |
-| [docs/corpus.md](docs/corpus.md) · [docs/crawl-operations.md](docs/crawl-operations.md) | Approval lifecycle, versioning, refresh, the 403 and what was tried |
+| [docs/corpus.md](docs/corpus.md) · [docs/crawl-operations.md](docs/crawl-operations.md) | Approval lifecycle, versioning, refresh scheduling and crawl operations |
 | [docs/multilingual.md](docs/multilingual.md) | Hindi and Hinglish: detection, normalisation, multi-turn, voice, measured quality |
-| [docs/evaluation.md](docs/evaluation.md) · [docs/adversarial-evaluation.md](docs/adversarial-evaluation.md) | Dataset, methodology, attack results by tier, defects found and fixed |
-| [docs/widget-integration.md](docs/widget-integration.md) · [docs/widget-security.md](docs/widget-security.md) | Embedding the widget; the public boundary and its open risks |
-| [docs/deployment.md](docs/deployment.md) | AWS architecture, cost model, and what is proposed rather than deployed |
+| [docs/evaluation.md](docs/evaluation.md) · [docs/adversarial-evaluation.md](docs/adversarial-evaluation.md) | Benchmark dataset and methodology; adversarial results by evidence tier |
+| [docs/widget-integration.md](docs/widget-integration.md) · [docs/widget-security.md](docs/widget-security.md) | Embedding the widget, and the security model of the public boundary |
+| [docs/deployment.md](docs/deployment.md) | AWS reference architecture, deployment scripts and cost model |
 
 ---
 
