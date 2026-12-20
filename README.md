@@ -8,8 +8,8 @@ makes can be traced back to the page of the document it came from.
 > **Status (20 Dec 2026): built, tested and running end to end.** Ingestion,
 > hybrid retrieval (`POST /api/v1/retrieval/search`), grounded answers
 > (`POST /api/v1/answers`) and the LangGraph-orchestrated assistant
-> (`POST /api/v1/assistant/query`) all run, behind **3,118 passing tests and
-> zero failures** — 2,649 backend, 341 frontend, 128 widget. A React interface
+> (`POST /api/v1/assistant/query`) all run, behind **3,143 passing tests and
+> zero failures** — 2,674 backend, 341 frontend, 128 widget. A React interface
 > and an embeddable widget run against the same API.
 >
 > Asked *"What are the debit card annual charges?"*, it answers with claims
@@ -180,7 +180,7 @@ See [aura/docs/widget-integration.md](aura/docs/widget-integration.md) and
 
 | Check | Result |
 |---|---|
-| Backend test suite | **2,649 passed**, 2 skipped |
+| Backend test suite | **2,674 passed**, 2 skipped |
 | Frontend test suite | **341 passed** |
 | Widget test suite (unit + Playwright) | **128 passed** |
 | Security-focused tests within the backend suite | **340** |
@@ -190,7 +190,7 @@ See [aura/docs/widget-integration.md](aura/docs/widget-integration.md) and
 | `alembic upgrade head` on a fresh database · `alembic check` | applies cleanly, no schema drift |
 | Multilingual understanding | Language 18/18, intent 16/16, referents 16/16 |
 
-**3,118 tests, zero failures.** The 2 skips are guards that skip *because* an
+**3,143 tests, zero failures.** The 2 skips are guards that skip *because* an
 optional extra is installed, making their code path unreachable.
 
 Several checks were run rather than read: the retrieval visibility predicate

@@ -490,7 +490,7 @@ tsc --noEmit / eslint / vite build       exit 0 / exit 0 / built in 24.3s
 widget tsc / eslint / build              exit 0 / exit 0 / aura.js 35.47 kB (12.59 kB gzip)
 ```
 
-**3,118 tests, zero failures.** The 2 skips are guards that skip *because* an
+**3,143 tests, zero failures.** The 2 skips are guards that skip *because* an
 optional extra is installed, making their code path unreachable.
 
 Several checks were run rather than read: `visible_chunk_predicate` executed

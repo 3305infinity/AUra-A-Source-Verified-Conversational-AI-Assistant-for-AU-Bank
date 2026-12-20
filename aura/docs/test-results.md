@@ -17,10 +17,10 @@ is estimated, extrapolated or carried over from an earlier run.
 
 | Suite | Command | Result |
 |---|---|---|
-| Backend (unit, integration, API, contract, security) | `pytest -q -p no:randomly` | **2,649 passed, 2 skipped** — 22 min 37 s |
+| Backend (unit, integration, API, contract, security) | `pytest -q -p no:randomly` | **2,674 passed, 2 skipped** — 19 min 34 s |
 | Frontend | `cd apps/web && npx vitest run` | **341 passed**, 22 files — 35 s |
 | Widget (incl. Playwright against a real browser) | `cd packages/widget && npm test` | **128 passed**, 6 files — 35 s |
-| **Total** | | **3,118 passed, 2 skipped, 0 failed** |
+| **Total** | | **3,143 passed, 2 skipped, 0 failed** |
 
 The two skips are deliberate and self-describing: both are guards that skip
 when an optional extra *is* installed, because the code path they cover is
