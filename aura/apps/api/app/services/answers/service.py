@@ -283,7 +283,7 @@ class AnswerService:
 
         if retrieval.assessment.should_abstain or not retrieval.evidence:
             return AnswerResponse(
-                answer=await self._abstain(retrieval, language, owner_id),
+                answer=await self._abstain(retrieval, language, owner_id, question),
                 retrieval=retrieval,
             )
 
@@ -635,6 +635,24 @@ class AnswerService:
                 if draft.provider == "disabled"
                 else for_language(MessageKey.NO_SUPPORTED_STATEMENT, language)
             )
+            # This is the abstention a user actually meets. The retrieval-level
+            # one fires when nothing was found at all; this one fires when
+            # passages *were* found and none could be quoted, which on a
+            # narrow corpus is the common case -- "What is the credit card
+            # late payment charge?" retrieves the savings schedule and can
+            # support nothing from it.
+            #
+            # Saying only "no statement could be supported" leaves the reader
+            # unable to tell a question this corpus cannot cover from one
+            # whose wording missed. Naming the parts of their question that
+            # nothing established tells them which it was. Nothing is added
+            # when the provider is disabled: that message is about
+            # configuration, not about the question.
+            aspects = aspects_in(question) if draft.provider != "disabled" else ()
+            if aspects:
+                message = f"{message} " + for_language(
+                    MessageKey.ABSTENTION_ASPECTS_NOT_ESTABLISHED, language
+                ).format(aspects=", ".join(aspect.label_for(language) for aspect in aspects))
             return GeneratedAnswer(
                 state=AnswerState.INSUFFICIENT_EVIDENCE,
                 text=message,
@@ -662,7 +680,9 @@ class AnswerService:
 
         requested = aspects_in(question)
         covered = covered_aspects([claim.text for claim in claims])
-        outstanding = tuple(aspect.label for aspect in requested if aspect.key not in covered)
+        outstanding = tuple(
+            aspect.label_for(language) for aspect in requested if aspect.key not in covered
+        )
         # A provider may also declare an aspect it could not address.
         for declared in draft.unanswered_aspects:
             if declared not in outstanding:
@@ -686,7 +706,7 @@ class AnswerService:
         state = AnswerState.PARTIAL if outstanding else AnswerState.ANSWERED
         return GeneratedAnswer(
             state=state,
-            text=self._compose(claims, outstanding),
+            text=self._compose(claims, outstanding, language),
             claims=claims,
             language=language,
             provider=draft.provider,
@@ -701,7 +721,9 @@ class AnswerService:
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _compose(claims: tuple[Claim, ...], outstanding: tuple[str, ...]) -> str:
+    def _compose(
+        claims: tuple[Claim, ...], outstanding: tuple[str, ...], language: Language
+    ) -> str:
         """Lay verified claims out, then state plainly what is missing.
 
         Claims used to be joined with a single space. That works for prose and
@@ -715,13 +737,17 @@ class AnswerService:
         The outstanding sentence is appended as its own paragraph rather than
         woven in, so the boundary between what the documents say and what they
         do not is visible at a glance.
+
+        It is also written in the language the answer is in. This sentence
+        used to be hardcoded English and interpolated into Hindi and Hinglish
+        answers, so a question asked in Devanagari came back with its claims
+        in Hindi and the statement of what was missing in English -- the same
+        split the abstention messages were translated to remove.
         """
         body = layout_claims([claim.text for claim in claims])
         if outstanding:
-            missing = ", ".join(outstanding)
-            sentence = (
-                f"The retrieved documents did not establish {missing}; "
-                "this has not been inferred."
+            sentence = for_language(MessageKey.ASPECTS_NOT_ESTABLISHED, language).format(
+                aspects=", ".join(outstanding)
             )
             body = f"{body}\n\n{sentence}" if body else sentence
         return body
@@ -756,6 +782,7 @@ class AnswerService:
         retrieval: RetrievalResponse,
         language: Language,
         owner_id: uuid.UUID,
+        question: str = "",
     ) -> GeneratedAnswer:
         """Map a retrieval abstention onto an answer state, in the user's language.
 
@@ -791,11 +818,31 @@ class AnswerService:
 
         text = for_language(key, language) if key is not None else retrieval.assessment.explanation
 
+        # Say *what* could not be found, not only that nothing was.
+        #
+        # "No statement could be supported by the retrieved evidence" is true
+        # and nearly useless to the person who asked: it gives them no way to
+        # tell a question the corpus cannot cover from one whose wording
+        # missed, and therefore no idea whether rephrasing is worth trying.
+        # The aspect vocabulary that already names the gaps in a *partial*
+        # answer names them here too.
+        #
+        # Not on an empty corpus: there, listing the aspects of a question
+        # nothing was indexed to answer would read as a statement about the
+        # question when the real fact is that the index is empty.
+        aspects = aspects_in(question) if question and not corpus_empty else ()
+        if aspects:
+            text = f"{text} " + for_language(
+                MessageKey.ABSTENTION_ASPECTS_NOT_ESTABLISHED, language
+            ).format(aspects=", ".join(aspect.label_for(language) for aspect in aspects))
+
         logger.info(
             "answer_abstained",
             reason=reason.value,
             corpus_empty=corpus_empty,
             corpus_mode=self._retrieval.corpus_mode.value,
+            # Banking vocabulary from a fixed table, not user content.
+            aspects=[aspect.key for aspect in aspects],
         )
         return GeneratedAnswer(
             state=AnswerState.INSUFFICIENT_EVIDENCE,

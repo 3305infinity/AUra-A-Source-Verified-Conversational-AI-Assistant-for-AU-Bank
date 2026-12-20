@@ -102,6 +102,18 @@ class MessageKey(str, enum.Enum):
     #: what the reader usually wants -- but the answer must not be left
     #: implying that the bank has published a figure for that year.
     FUTURE_PERIOD_NOT_ESTABLISHED = "future_period_not_established"
+    #: Appended to a partial answer: the claims above are verified, and these
+    #: parts of the question are not covered by any of them. Replaces an
+    #: English-only sentence that was interpolated into answers in every
+    #: language.
+    ASPECTS_NOT_ESTABLISHED = "aspects_not_established"
+    #: An abstention that can say *what* it could not find, rather than only
+    #: that it found nothing. "No statement could be supported by the
+    #: retrieved evidence" is true and nearly useless to the person who asked:
+    #: it does not tell them whether to rephrase, look elsewhere, or call the
+    #: bank. Naming the parts of their question the documents do not establish
+    #: turns a dead end into a next step.
+    ABSTENTION_ASPECTS_NOT_ESTABLISHED = "abstention_aspects_not_established"
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +440,32 @@ _MESSAGES: dict[MessageKey, _Message] = {
             "abhi laagu hain. {year} ke liye charge ki pushti abhi uplabdh "
             "published documents se nahi ki ja sakti, isliye us saal ke liye "
             "yahan koi figure nahi diya gaya hai."
+        ),
+    ),
+    MessageKey.ASPECTS_NOT_ESTABLISHED: _Message(
+        en=("The retrieved documents did not establish {aspects}; this has " "not been inferred."),
+        hi=("उद्धृत दस्तावेज़ों से {aspects} स्थापित नहीं हो सका; इसका अनुमान नहीं लगाया गया है।"),
+        hi_latn=(
+            "Cited documents se {aspects} establish nahi ho saka; iska "
+            "anumaan nahi lagaya gaya hai."
+        ),
+    ),
+    MessageKey.ABSTENTION_ASPECTS_NOT_ESTABLISHED: _Message(
+        en=(
+            "Specifically, nothing in the approved documents establishes "
+            "{aspects}. Rephrasing may help if the wording differs from the "
+            "documents; otherwise this is not published content AUra holds."
+        ),
+        hi=(
+            "विशेष रूप से, स्वीकृत दस्तावेज़ों में {aspects} कहीं स्थापित नहीं होता। "
+            "यदि शब्द दस्तावेज़ों से भिन्न हैं तो प्रश्न दूसरे शब्दों में पूछना सहायक हो सकता "
+            "है; अन्यथा यह सामग्री AUra के पास उपलब्ध नहीं है।"
+        ),
+        hi_latn=(
+            "Khaas taur par, approved documents mein {aspects} kahin "
+            "establish nahi hota. Agar shabd documents se alag hain to sawaal "
+            "dobara alag tarah se poochhna madad kar sakta hai; warna yeh "
+            "content AUra ke paas uplabdh nahi hai."
         ),
     ),
     MessageKey.CITATION_METADATA_GAPS: _Message(

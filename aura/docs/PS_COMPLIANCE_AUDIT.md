@@ -79,7 +79,7 @@ control.** The blocker is external and respecting it was the correct call.
 | Accurate, easy-to-understand answers grounded only in approved content | **PARTIAL** | Grounding is proven (0 unsupported claims over 38 questions). **Accuracy is not** — no AU Bank ground-truth answer set exists. |
 | Source links or citations | **VERIFIED** | **29 / 29 claims cited — 100%** |
 | Retain context across follow-ups | **VERIFIED** | `history.py::resolve_references`; benchmark `ft-01`, `ft-02`; `test_multi_turn.py` |
-| Clearly state when an answer cannot be reliably found | **VERIFIED** | **17 / 17 correct abstentions — 100%** |
+| Clearly state when an answer cannot be reliably found | **VERIFIED** | **17 / 17 correct abstentions — 100%.** An abstention now also names *what* it could not establish, using the same aspect vocabulary that reports gaps in a partial answer, in the language the question was asked in: *"Specifically, nothing in the approved documents establishes the fee or charge."* Before, every abstention said only that nothing could be supported, which left a reader unable to tell a question this corpus cannot cover from one whose wording missed. |
 | Never invent product details, rates, charges, policies, commitments | **VERIFIED** | Extractive provider quotes only; **0 unsupported claims, 0 unsupported answers** |
 | Distinguish informational from secure-channel / human-help requests | **VERIFIED** | Handoff workflow; `test_assistant_workflows.py`; benchmark `txn-01/02`, `sec-01/02` |
 | Direct to the right official page or support channel | **VERIFIED** | `official_urls` populated **only from cited documents**, never composed |
@@ -97,15 +97,18 @@ and fixed this cycle, and the fix is tested and re-verified live.
 | English | **VERIFIED** | 17 benchmark questions |
 | Hindi | **PARTIAL** | Works, answered 2/2 — but **n = 2**. Too small for a quality claim. |
 | Hinglish | **PARTIAL** | Works, answered 1/2 — **n = 3**. Too small for a quality claim. |
-| Spelling mistakes | **PARTIAL** | The Hinglish lexicon normalises known variants and is tested. **Arbitrary English typos are not handled**: both benchmark typo questions abstained. No `pg_trgm`, no spell correction. |
-| Colloquial language | **PARTIAL** | Lexicon-based; `typos_colloquial` questions abstained |
+| Spelling mistakes | **VERIFIED** | `retrieval/spelling.py` corrects against the corpus's own vocabulary, gathered through `visible_chunk_predicate` so a correction can only ever be a word in an approved, currently-visible document. Both benchmark typo questions — `typo-01`, `typo-02` — now answer with cited claims; A/B on the setting, same build and corpus: **11/21 answered off, 13/21 on**, 38/38 defect-free and 0 unsupported in both. Over all 38 questions it fires twice, both genuine typos, with no false correction. |
+| Colloquial language | **PARTIAL** | Lexicon-based. Hinglish variants are normalised and tested; the spelling corrector deliberately leaves them alone (`saare` is not a misspelling of `spare`), so colloquial phrasing outside the lexicon still reaches retrieval unchanged. |
 | Mixed Hindi-English queries | **VERIFIED** | `assistant/multilingual.py`; `hl-01/02/03` |
 | **Voice input** | **VERIFIED** | Verified end-to-end, not just by capability flag: real speech → `POST /voice/transcribe` → exact transcription, `provider: local_whisper`. **Local only; no third-party speech service.** |
 | Voice responses | **NOT IMPLEMENTED** | Explicitly **optional** in the PS ("voice responses as an optional extra"). No speech output exists. Do not imply the product speaks back. |
-| Answer quality measured and consistent across every language | **PARTIAL** | Measured and reported per language. Citation completeness is 100% in all three. But n = 17 / 2 / 3, so "consistent" is **not demonstrated**. |
+| Answer quality measured and consistent across every language | **PARTIAL** | Measured and reported per language. Citation completeness is 100% in all three. But n = 17 / 2 / 3, so "consistent" is **not demonstrated**. One concrete inconsistency was fixed: the sentence naming what a partial answer could not establish was hardcoded English and interpolated into Hindi and Hinglish answers. Aspect labels are now translated and the sentence comes from `messages.py` like every other user-facing string. |
 
 **Task 3 verdict: implemented across all three languages; the measurement is
-too small to support a quality claim.** This is the weakest Must Have.
+too small to support a quality claim.** This is the weakest Must Have. The one
+bullet that was failing outright — spelling mistakes — now works and is
+measured; what remains unproven here is quality at n = 2 and n = 3, which more
+code cannot fix.
 
 ---
 
@@ -304,6 +307,34 @@ reporting obligations that the reconstructed requirement list did not carry.
 A sixth, smaller correction: the PS lists **voice responses as an optional
 extra**, which means AUra's lack of speech output is not a shortfall against a
 Must Have. Earlier framing treated it only as a thing not to claim.
+
+---
+
+## 11a. Gap-closure pass, 20 December 2026
+
+A later pass went back through this audit looking only for gaps that **code
+could actually close**, and closed three. Everything else on the list depends
+on AU Bank access, an authorised corpus or human evaluators, and no amount of
+implementation moves it.
+
+| Gap | Was | Now | Evidence |
+|---|---|---|---|
+| Spelling mistakes (Task 3, Must Have) | PARTIAL — both typo questions abstained | **VERIFIED** | `typo-01` and `typo-02` answer with cited claims. A/B on the setting: 11/21 → **13/21** answerable answered, 38/38 defect-free and 0 unsupported either way |
+| Abstention does not say what is missing (Task 2) | Said only that nothing could be supported | **Names the aspects** the documents do not establish, in the asked language | Live probe in en / hi / hi-latn |
+| "Not established" sentence written in English for every language (Task 3) | Hardcoded English interpolated into Hindi answers | **Translated**, labels and sentence both | `test_answer_language.py` fails if an aspect lacks a translation |
+
+The safety properties were held fixed throughout and re-measured after each
+change: **0 unsupported claims, 0 unsupported answers, abstention accuracy
+1.0, 38/38 defect-free**. No threshold was lowered. The coverage improvement
+comes from questions that were failing for a spelling reason, not from
+relaxing a gate.
+
+One correction to this audit's own earlier figure: the 47.6% (10 of 21)
+coverage recorded in §9 predates several changes at HEAD. Measured on the same
+build with the new setting disabled, the real before-number is **11 of 21**,
+so the attributable gain is **+2**, not +3. `stale-01` also differs from the
+December baseline but answers with the setting off too, so it is not
+attributable to this pass.
 
 ---
 

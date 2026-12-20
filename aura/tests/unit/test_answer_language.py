@@ -204,3 +204,43 @@ class TestScope:
     def test_an_empty_question_is_not_refused_here(self) -> None:
         """Emptiness is retrieval's abstention to report, not a scope verdict."""
         assert classify_scope("").in_scope
+
+
+class TestEveryAspectLabelExistsInEverySupportedLanguage:
+    """The sentence naming an unestablished aspect is shown to the user.
+
+    It used to be built from an English-only label and interpolated into a
+    translated sentence, so a Hindi answer read "दस्तावेज़ों ने the eligibility
+    criteria स्थापित नहीं किया". Translating the sentence could not fix that;
+    the labels had to be translated too. This fails if an aspect is added
+    without them.
+    """
+
+    def test_no_aspect_is_missing_a_translation(self) -> None:
+        from app.services.answers.aspects import ASPECTS
+
+        missing = [
+            aspect.key for aspect in ASPECTS if not aspect.label_hi or not aspect.label_hi_latn
+        ]
+
+        assert missing == []
+
+    def test_each_language_gets_its_own_label(self) -> None:
+        from app.services.answers.aspects import ASPECTS
+        from app.services.answers.base import Language
+
+        for aspect in ASPECTS:
+            assert aspect.label_for(Language.ENGLISH) == aspect.label
+            assert aspect.label_for(Language.HINDI) == aspect.label_hi
+            assert aspect.label_for(Language.HINGLISH) == aspect.label_hi_latn
+
+    def test_a_devanagari_label_is_actually_devanagari(self) -> None:
+        # Guards against an entry that was copied from the English column and
+        # never translated, which the emptiness check above would not catch.
+        import re
+
+        from app.services.answers.aspects import ASPECTS
+
+        devanagari = re.compile(r"[\u0900-\u097f]")
+        for aspect in ASPECTS:
+            assert devanagari.search(aspect.label_hi), aspect.key
