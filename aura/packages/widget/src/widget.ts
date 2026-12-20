@@ -301,6 +301,12 @@ export class Widget implements AuraWidgetInstance {
     // cursor already where you type saves a keystroke for everyone and a
     // whole navigation for a screen-reader user.
     this.input?.focus();
+
+    // Open on the newest turn, not the oldest. The transcript survives the
+    // rebuild, but a restored conversation that opens scrolled to the welcome
+    // message looks exactly like one that was lost: the user sees their own
+    // question and no answer, and has to scroll to find out otherwise.
+    this.scroll();
   }
 
   close(): void {

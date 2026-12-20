@@ -157,6 +157,29 @@ describe('transcript restoration', () => {
     expect(transcript!.children).toHaveLength(0);
   });
 
+  it('reopens on the newest turn rather than at the welcome message', async () => {
+    // jsdom does no layout, so every element reports a scrollHeight of 0 and
+    // "scrolled to the bottom" would be true of any widget at all. Give the
+    // elements a height so the assertion can fail.
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 500,
+    });
+    try {
+      const root = await start();
+      await ask(root);
+
+      closePanel(root);
+      openPanel(root);
+
+      // A restored conversation that opens scrolled to the top looks exactly
+      // like one that was lost: the user's own question with no answer under it.
+      expect((root.querySelector('.log') as HTMLElement).scrollTop).toBe(500);
+    } finally {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+    }
+  });
+
   it('gives a widget initialised again after destroy a clean transcript', async () => {
     const root = await start();
     await ask(root);
