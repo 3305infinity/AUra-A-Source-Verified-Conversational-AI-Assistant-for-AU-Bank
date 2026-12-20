@@ -110,9 +110,7 @@ def upgrade() -> None:
             server_default=sa.text("now()"),
             nullable=False,
         ),
-        sa.CheckConstraint(
-            "length(comment) <= 1000", name="ck_answer_feedback_comment_length"
-        ),
+        sa.CheckConstraint("length(comment) <= 1000", name="ck_answer_feedback_comment_length"),
         sa.ForeignKeyConstraint(
             ["message_id", "owner_id"],
             ["conversation_messages.id", "conversation_messages.owner_id"],
@@ -120,16 +118,10 @@ def upgrade() -> None:
             ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "message_id", "owner_id", name="uq_answer_feedback_message_owner"
-        ),
+        sa.UniqueConstraint("message_id", "owner_id", name="uq_answer_feedback_message_owner"),
     )
-    op.create_index(
-        "ix_answer_feedback_created", "answer_feedback", ["created_at"], unique=False
-    )
-    op.create_index(
-        "ix_answer_feedback_owner_id", "answer_feedback", ["owner_id"], unique=False
-    )
+    op.create_index("ix_answer_feedback_created", "answer_feedback", ["created_at"], unique=False)
+    op.create_index("ix_answer_feedback_owner_id", "answer_feedback", ["owner_id"], unique=False)
     op.create_index(
         "ix_answer_feedback_rating", "answer_feedback", ["rating", "reason"], unique=False
     )
@@ -141,12 +133,8 @@ def downgrade() -> None:
     op.drop_index("ix_answer_feedback_created", table_name="answer_feedback")
     op.drop_table("answer_feedback")
 
-    op.drop_index(
-        "ix_conversation_messages_owner_created", table_name="conversation_messages"
-    )
-    op.drop_constraint(
-        "uq_conversation_messages_id_owner", "conversation_messages", type_="unique"
-    )
+    op.drop_index("ix_conversation_messages_owner_created", table_name="conversation_messages")
+    op.drop_constraint("uq_conversation_messages_id_owner", "conversation_messages", type_="unique")
 
     # Native enum types outlive their table. Without these a downgrade
     # followed by an upgrade fails on "type already exists".

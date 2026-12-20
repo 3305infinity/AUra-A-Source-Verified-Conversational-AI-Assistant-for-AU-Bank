@@ -32,12 +32,8 @@ def _clear_cache() -> None:
 class _Assessment:
     def __init__(self, should_abstain: bool) -> None:
         self.should_abstain = should_abstain
-        self.reason = (
-            AbstentionReason.NO_RESULTS if should_abstain else AbstentionReason.NONE
-        )
-        self.strength = (
-            EvidenceStrength.NONE if should_abstain else EvidenceStrength.SUFFICIENT
-        )
+        self.reason = AbstentionReason.NO_RESULTS if should_abstain else AbstentionReason.NONE
+        self.strength = EvidenceStrength.NONE if should_abstain else EvidenceStrength.SUFFICIENT
 
 
 class _Result:
@@ -186,9 +182,7 @@ class TestOnlyAnswerableChipsSurvive:
         retrieval = FakeRetrieval()
         service = _service(retrieval, suggestion_count=2)
 
-        kept = await service._verify(
-            [_candidate(f"Topic {i}") for i in range(10)], uuid.uuid4()
-        )
+        kept = await service._verify([_candidate(f"Topic {i}") for i in range(10)], uuid.uuid4())
 
         assert len(kept) == 2
         assert len(retrieval.queries) == 2
@@ -210,9 +204,7 @@ class TestOnlyAnswerableChipsSurvive:
 
     async def test_provenance_is_carried_onto_the_chip(self) -> None:
         """A user can see suggestions track documents, not a catalogue."""
-        kept = await _service(FakeRetrieval())._verify(
-            [_candidate("Annual Fees")], uuid.uuid4()
-        )
+        kept = await _service(FakeRetrieval())._verify([_candidate("Annual Fees")], uuid.uuid4())
 
         assert kept[0].source_title == "AU Bank Schedule of Charges"
         assert kept[0].source_url == "https://www.au.bank.in/charges"

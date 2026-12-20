@@ -226,9 +226,7 @@ class TestApprovedSourcesStillWork:
 
         assert response.evidence == ()
 
-    async def test_tenant_isolation_holds_in_submission_mode(
-        self, db_session, answerable_settings
-    ):  # type: ignore[no-untyped-def]
+    async def test_tenant_isolation_holds_in_submission_mode(self, db_session, answerable_settings):  # type: ignore[no-untyped-def]
         mine = await load_synthetic_corpus(
             db_session,
             answerable_settings,
@@ -367,9 +365,7 @@ class TestTheEmptyCorpusIsReportedHonestly:
             subject="corpus_fees_question",
             documents=(UNAPPROVED_UPLOAD,),
         )
-        service = await _answer_service(
-            db_session, answerable_settings, CorpusMode.submission
-        )
+        service = await _answer_service(db_session, answerable_settings, CorpusMode.submission)
         result = await service.answer(
             AnswerRequest(question="What are the fees and charges?"), corpus.owner.id
         )
@@ -391,9 +387,7 @@ class TestTheEmptyCorpusIsReportedHonestly:
             subject="corpus_populated_owner",
             documents=(AUTHORISED_SOURCE,),
         )
-        service = await _answer_service(
-            db_session, answerable_settings, CorpusMode.submission
-        )
+        service = await _answer_service(db_session, answerable_settings, CorpusMode.submission)
         # Asserted, not assumed: without this the test would also pass on an
         # empty corpus that abstained for some other reason.
         assert not await _retrieval(
@@ -427,9 +421,7 @@ class TestNoFictionalSourceCanProduceAnAnswer:
             subject=f"corpus_no_answer_{abs(hash(question)) % 10_000}",
             documents=(UNAPPROVED_UPLOAD,),
         )
-        service = await _answer_service(
-            db_session, answerable_settings, CorpusMode.submission
-        )
+        service = await _answer_service(db_session, answerable_settings, CorpusMode.submission)
         result = await service.answer(AnswerRequest(question=question), corpus.owner.id)
 
         assert result.answer.state is not AnswerState.ANSWERED

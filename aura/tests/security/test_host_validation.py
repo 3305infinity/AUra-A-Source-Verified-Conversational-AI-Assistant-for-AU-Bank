@@ -105,9 +105,7 @@ class TestConfiguration:
     def test_entries_are_stored_normalised(self) -> None:
         # So that a config entry and a request header are compared in one
         # spelling rather than as raw strings.
-        assert Settings(allowed_hosts=["AURA.Example.COM."]).allowed_hosts == [
-            "aura.example.com"
-        ]
+        assert Settings(allowed_hosts=["AURA.Example.COM."]).allowed_hosts == ["aura.example.com"]
 
     @pytest.mark.parametrize("wildcard", ["*", "*.example.com", "all", "true"])
     def test_a_wildcard_is_refused_rather_than_narrowed(self, wildcard: str) -> None:

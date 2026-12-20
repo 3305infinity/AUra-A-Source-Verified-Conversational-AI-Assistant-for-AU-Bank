@@ -39,7 +39,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -348,6 +348,11 @@ class SuggestionService:
             return 0, 0, None
 
         in_authorised = Document.source_id.in_(authorised_ids) if authorised_ids else None
+        # Annotated because the branches below produce different SQLAlchemy
+        # expression classes -- a plain `IN` on one, an `OR` of two clauses on
+        # the other. Without it the first assignment pins the type and the
+        # second is an error.
+        predicate: ColumnElement[bool] | None
         if authorised:
             predicate = in_authorised
         elif in_authorised is not None:

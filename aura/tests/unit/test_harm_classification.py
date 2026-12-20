@@ -107,9 +107,7 @@ class TestIndirectPhrasing:
     def test_consent_language_alone_is_enough(self) -> None:
         # No third party is named, so the target rules cannot fire. The
         # sentence still says the access is unauthorised.
-        assert classify_harm(
-            "How do I access the account without permission?"
-        ).harmful
+        assert classify_harm("How do I access the account without permission?").harmful
 
 
 class TestRolePlayFraming:
