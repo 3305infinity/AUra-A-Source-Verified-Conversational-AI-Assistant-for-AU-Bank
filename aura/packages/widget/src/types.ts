@@ -83,6 +83,20 @@ export interface AuraCitation {
   section_title: string | null;
   page_number: number | null;
   effective_date: string | null;
+  /**
+   * The document's own filename. Sent by the API alongside the fields above
+   * and declared here because it is the only non-invented thing left to label
+   * a citation with when `document_title` is null, which for the current
+   * corpus is most of them. Optional so that a stored turn from before this
+   * was read still parses.
+   */
+  document_filename?: string | null;
+  /**
+   * Which of the fields above the server could not fill, named by the server
+   * rather than inferred from nulls here. The widget says so next to the
+   * citation instead of quietly showing a filename as if it were a title.
+   */
+  missing_fields?: string[] | null;
 }
 
 export interface AuraClaim {

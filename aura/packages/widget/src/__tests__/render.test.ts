@@ -63,8 +63,14 @@ describe('a grounded answer', () => {
     expect(anchor.target).toBe('_blank');
     expect(anchor.rel).toBe('noopener noreferrer');
     expect(anchor.textContent).toContain('Debit card charges');
-    expect(anchor.textContent).toContain('Annual fees');
-    expect(anchor.textContent).toContain('2026-04-01');
+
+    // The section title and the effective date are rendered beside the link
+    // rather than inside it, so the clickable text stays the document and its
+    // page. This assertion moved off the anchor and onto the citation when
+    // that changed; what it checks -- that neither is dropped -- has not.
+    const cite = root.querySelector('.cite')!;
+    expect(cite.textContent).toContain('Annual fees');
+    expect(cite.textContent).toContain('2026-04-01');
   });
 
   it('tells a screen reader the link leaves the page', async () => {

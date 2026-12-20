@@ -50,6 +50,8 @@ export type StringKey =
   | 'languageLabel'
   | 'newMessage'
   | 'effectiveFrom'
+  | 'pageLabel'
+  | 'titleUnavailable'
   | 'noAccountAccess';
 
 type Table = Record<StringKey, string>;
@@ -91,6 +93,8 @@ const en: Table = {
   languageLabel: 'Language',
   newMessage: 'New reply from AUra',
   effectiveFrom: 'Effective from',
+  pageLabel: 'Page',
+  titleUnavailable: 'Document title unavailable',
   noAccountAccess:
     'AUra cannot see your account or make transactions. Use AU Bank’s app, internet banking or a branch for anything account-specific.',
 };
@@ -131,6 +135,8 @@ const hi: Table = {
   languageLabel: 'भाषा',
   newMessage: 'AUra का नया उत्तर',
   effectiveFrom: 'प्रभावी तिथि',
+  pageLabel: 'पृष्ठ',
+  titleUnavailable: 'दस्तावेज़ का शीर्षक उपलब्ध नहीं',
   noAccountAccess:
     'AUra आपका खाता नहीं देख सकता और न ही कोई लेन-देन कर सकता है। खाते से जुड़ी किसी भी बात के लिए AU Bank के ऐप, इंटरनेट बैंकिंग या शाखा का उपयोग करें।',
 };
@@ -171,6 +177,8 @@ const hiLatn: Table = {
   languageLabel: 'Bhasha',
   newMessage: 'AUra ka naya jawaab',
   effectiveFrom: 'Effective from',
+  pageLabel: 'Page',
+  titleUnavailable: 'Document ka title uplabdh nahi',
   noAccountAccess:
     'AUra aapka account nahi dekh sakta aur na hi koi transaction kar sakta hai. Account se judi kisi bhi baat ke liye AU Bank ke app, internet banking ya branch ka upyog karein.',
 };

@@ -216,8 +216,17 @@ button {
 .claim__continues { color: #6b6676; font-size: 12px; white-space: nowrap; }
 .cites { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
 .cites__label { color: var(--aura-muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.cite { margin-bottom: 6px; }
 .cite a { color: var(--aura-accent); text-decoration: underline; }
-.cite__meta { color: var(--aura-muted); }
+/* The link label wraps as a unit. The filename fallback can be long and a URL
+   has no spaces to break on, so it is allowed to break anywhere rather than
+   pushing the panel wider than the viewport. */
+.cite__label { display: inline; overflow-wrap: anywhere; }
+.cite__title--filename { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.cite__page { white-space: nowrap; }
+.cite__sep { color: var(--aura-muted); }
+.cite__meta { display: block; color: var(--aura-muted); font-size: 11px; margin-top: 2px; }
+.cite__gap { font-style: italic; }
 
 .block {
   margin-top: 8px;
